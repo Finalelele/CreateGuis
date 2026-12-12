@@ -146,6 +146,30 @@ end
 --====================================================================
 --  createInfoGui
 --====================================================================
+local SAVE_FILE = "FinaleleleGuiPositions.json"
+local SaveHttp = game:GetService("HttpService")
+
+-- Всегда читаем файл с диска (а не из памяти окна), чтобы не потерять записи других окон
+local function readSaveFile()
+    if not (isfile and readfile) then return {} end
+    if not isfile(SAVE_FILE) then return {} end
+    local ok, raw = pcall(readfile, SAVE_FILE)
+    if not ok or type(raw) ~= "string" or raw == "" then return {} end
+    local ok2, data = pcall(function() return SaveHttp:JSONDecode(raw) end)
+    if ok2 and type(data) == "table" then return data end
+    return {}
+end
+
+-- Читает файл заново, меняет только запись этого окна и пишет обратно
+local function writeSaveEntry(id, entry)
+    if not writefile then return false end
+    local data = readSaveFile()
+    data[id] = entry
+    local ok, encoded = pcall(function() return SaveHttp:JSONEncode(data) end)
+    if not ok then return false end
+    return (pcall(writefile, SAVE_FILE, encoded))
+end
+
 function createInfoGui(config)
     config = config or {}
 
@@ -245,33 +269,25 @@ function createInfoGui(config)
     local savePosCfg = pick(config, "SavePos", "savePos") or {}
     local savePosEnabled = pick(savePosCfg, "enabled", "Enabled") == true
     local savePosId = pick(savePosCfg, "id", "Id", "ID")
-    local saveFileName = "FinaleleleGuiPositions.json"
-    local saveData = {}
 
-    local function loadSaveData()
-        if not savePosId then return end
-        if isfile and readfile and isfile(saveFileName) then
-            local success, result = pcall(function() return HttpService:JSONDecode(readfile(saveFileName)) end)
-            if success and type(result) == "table" then saveData = result end
-        end
+    -- Сохранённое состояние: если SavePos включён и есть запись с нашим id
+    local savedState = nil
+    if savePosEnabled and savePosId then
+        local entry = readSaveFile()[savePosId]
+        if type(entry) == "table" then savedState = entry end
     end
 
-    local function saveDataToFile()
-        if not savePosId then return end
-        if writefile then
-            pcall(function() writefile(saveFileName, HttpService:JSONEncode(saveData)) end)
-        end
+    -- Позиция сохраняется как есть (Position, уже с учётом якоря), поэтому
+    -- при восстановлении якорь не прибавляем повторно
+    local usedSavedPos = false
+    if savedState and type(savedState.XScale) == "number" and type(savedState.YScale) == "number" then
+        position = UDim2.new(savedState.XScale, savedState.XOffset or 0, savedState.YScale, savedState.YOffset or 0)
+        usedSavedPos = true
     end
 
-    loadSaveData()
-    if savePosEnabled and savePosId and saveData[savePosId] then
-        local pos = saveData[savePosId]
-        if type(pos) == "table" and pos.XScale then
-            position = UDim2.new(pos.XScale, pos.XOffset, pos.YScale, pos.YOffset)
-        end
-        if pos.collapsed ~= nil then
-            config.Collapsed = pos.collapsed
-        end
+    local startCollapsed = pick(config, "Collapsed", "collapsed") == true
+    if savedState and type(savedState.collapsed) == "boolean" then
+        startCollapsed = savedState.collapsed
     end
 
     local headerHeight  = 32
@@ -317,10 +333,14 @@ function createInfoGui(config)
     frame.Parent = screen
 
     frame.AnchorPoint = Vector2.new(anchorX, anchorY)
-    frame.Position = UDim2.new(
-        position.X.Scale + anchorX * size.X.Offset, position.X.Offset,
-        position.Y.Scale + anchorY * headerHeight, position.Y.Offset
-    )
+    if usedSavedPos then
+        frame.Position = position
+    else
+        frame.Position = UDim2.new(
+            position.X.Scale + anchorX * size.X.Offset, position.X.Offset,
+            position.Y.Scale + anchorY * headerHeight, position.Y.Offset
+        )
+    end
 
     local uiScale = Instance.new("UIScale")
     uiScale.Scale = scale
@@ -505,7 +525,7 @@ function createInfoGui(config)
 
     local labels, lineData = {}, {}
     local creationCounter = 0
-    local collapsed = pick(config, "Collapsed", "collapsed") == true
+    local collapsed = startCollapsed
     local activeTween
     local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
 
@@ -1090,23 +1110,27 @@ function createInfoGui(config)
         playIntro()
     end
 
+    -- Записывает позицию (Position) и состояние свёрнутости окна
     local function savePosition()
-        if not savePosId then return end
+        if not savePosEnabled or not savePosId then return end
         local p = frame.Position
-        saveData[savePosId] = {
+        writeSaveEntry(savePosId, {
             XScale = p.X.Scale, XOffset = p.X.Offset,
             YScale = p.Y.Scale, YOffset = p.Y.Offset,
-            collapsed = collapsed
-        }
-        saveDataToFile()
+            collapsed = collapsed,
+        })
     end
 
-    if savePosId then
-        local oldSetCollapsed = setCollapsed
-        setCollapsed = function(state, animate)
-            oldSetCollapsed(state, animate)
-            savePosition()
-        end
+    -- Сохраняем состояние при каждом сворачивании / разворачивании
+    local oldSetCollapsed = setCollapsed
+    setCollapsed = function(state, animate)
+        oldSetCollapsed(state, animate)
+        savePosition()
+    end
+
+    local function isPointer(input)
+        return input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch
     end
 
     local function updateDrag(input)
@@ -1119,26 +1143,28 @@ function createInfoGui(config)
         if isEdgeMode() and not collapsed then updateFrameSize(false) end
     end
 
+    -- Захват шапки: запоминаем старт и сохраняем позицию
     connect(header.InputBegan, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true dragStart = input.Position startPos = frame.Position
-            savePosition()
+        if not isPointer(input) then return end
+        dragging = true
+        dragStart = input.Position
+        startPos = frame.Position
+        savePosition()
+    end)
 
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    dragging = false
-                    savePosition()
-                end
-            end)
+    -- Движение ловим глобально, чтобы не терять его за пределами шапки
+    connect(UserInputService.InputChanged, function(input)
+        if not dragging then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            updateDrag(input)
         end
     end)
-    connect(header.InputChanged, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch then dragInput = input end
-    end)
-    connect(UserInputService.InputChanged, function(input)
-        if input == dragInput then updateDrag(input) end
+
+    -- Отпускание сохраняем глобально, даже если курсор ушёл из окна
+    connect(UserInputService.InputEnded, function(input)
+        if not dragging or not isPointer(input) then return end
+        dragging = false
+        savePosition()
     end)
 
     local hoverInfo = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
