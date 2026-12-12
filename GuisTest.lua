@@ -1248,6 +1248,18 @@ function createInfoGui(config)
         v = pick(tbl, "Visible", "visible")
         if v ~= nil then applyVisible(v == true) end
 
+        -- SavePos на лету. Включение не восстанавливает прежнее положение,
+        -- а сразу начинает записывать текущее. Смена id пишет в новую запись,
+        -- старая остаётся в файле.
+        v = pick(tbl, "SavePos", "savePos")
+        if type(v) == "table" then
+            local newId = pick(v, "id", "Id", "ID")
+            if newId ~= nil then savePosId = newId end
+            local en = pick(v, "enabled", "Enabled")
+            if en ~= nil then savePosEnabled = en == true end
+            if savePosEnabled and savePosId then savePosition() end
+        end
+
         v = pick(tbl, "Title", "title")
         if v ~= nil then title = tostring(v) titleLabel.Text = title end
 
