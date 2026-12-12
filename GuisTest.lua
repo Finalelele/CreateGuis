@@ -2229,7 +2229,7 @@ function createRadar(config)
     local sweepSpeed = tonumber(pick(config, "SweepSpeed", "sweepSpeed")) or 110
 
     local worldViewEnabled = pick(config, "WorldView", "worldView") == true
-    local MAX_WORLD_PARTS = 400
+    local MAX_WORLD_PARTS = 1000
     local PART_UPDATE_INTERVAL = 0.1
 
     local zoneCfg = pick(config, "VisibleZone", "visibleZone") or {}
@@ -2251,8 +2251,11 @@ function createRadar(config)
     local RADAR_TOP = 46
     local tinfo = TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
-    -- Дальность WorldView: все детали в пределах 2*Size от игрока
-    local function worldRange() return Size * 2 end
+    -- Дальность WorldView: все детали в пределах Size * WORLD_MULT от игрока.
+    -- Масштаб WorldView подгоняется под эту дальность, иначе детали дальше Size
+    -- уйдут за круг и будут срезаны маской.
+    local WORLD_MULT = 5
+    local function worldRange() return Size * WORLD_MULT end
 
     local connections = {}
     local function connect(signal, fn)
@@ -2517,12 +2520,14 @@ function createRadar(config)
             local gap = R - w
             if gap > 0.25 then
                 local yAbs = RADAR_TOP + R + yc
-                for _, x in ipairs({ -R, w }) do
+                -- Полоски заходят на 2px за квадрат и на 1px вниз: округление координат
+                -- Roblox не оставляет щелей. Лишнее обрезает radarClip.
+                for _, seg in ipairs({ { -R - 2, gap + 2 }, { w, gap + 2 } }) do
                     local p = Instance.new("Frame")
                     p.Name = "Mask"
                     p.AnchorPoint = Vector2.new(0, 0)
-                    p.Position = UDim2.new(0.5, x, 0.5, y0)
-                    p.Size = UDim2.fromOffset(gap, H)
+                    p.Position = UDim2.new(0.5, seg[1], 0.5, y0)
+                    p.Size = UDim2.fromOffset(seg[2], H + 1)
                     p.BackgroundColor3 = maskColorAt(yAbs)
                     p.BackgroundTransparency = 0
                     p.BorderSizePixel = 0
@@ -2836,9 +2841,12 @@ function createRadar(config)
         return ui
     end
 
-    -- Обновляет данные кэша и рисует детали в пределах 2*Size от игрока.
+    -- Обновляет данные кэша и рисует детали в пределах Size*WORLD_MULT от игрока.
+    -- Центр отсчёта: позиция игрока (HRP), не камера.
     -- Расстояние считается по XZ (высота не влияет на попадание в радиус).
-    -- Масштаб: 2*Size соответствует радиусу круга.
+    -- Масштаб: дальность WorldView соответствует радиусу круга.
+    -- Слои: сортировка по верхней грани детали (Y + size.Y/2) по возрастанию,
+    -- каждая следующая деталь получает ZIndex выше, поэтому крыши рисуются над землёй.
     local function updateWorldViewParts(centerPos, character)
         local range = worldRange()
         local pps = RADIUS_PX / range
