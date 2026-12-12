@@ -2138,10 +2138,10 @@ end
 
 
 --====================================================================
---  Геометрия для WorldView
---  Возвращает форму проекции детали на плоскость XZ:
---  kind ("rect" или "circle"), размеры в studs, поворот в градусах
---  (для Frame) и bound: радиус описанной окружности от центра.
+--  Геометрия детали для WorldView
+--  Проекция детали на плоскость XZ: kind ("rect" или "circle"),
+--  размеры в studs, поворот в градусах для Frame и bound —
+--  радиус описанной окружности от центра детали.
 --====================================================================
 local function footprintOf(e)
     local s = e.size
@@ -2183,7 +2183,6 @@ function createRadar(config)
     local RunService       = game:GetService("RunService")
     local CoreGui          = game:GetService("CoreGui")
     local UserInputService = game:GetService("UserInputService")
-    local TextService      = game:GetService("TextService")
     local Terrain          = workspace.Terrain
 
     local cw = pick(config, "CustomWindow", "customWindow") or {}
@@ -2224,17 +2223,13 @@ function createRadar(config)
     local Center       = pick(config, "Center", "center") or Players.LocalPlayer
     local CenterOffset = pick(config, "CenterOffset", "centerOffset") or Vector3.zero
 
-    -- 1 = текст никогда не скрывается. Меньше 1 = текст скрывается, когда точка уходит
-    -- дальше этой доли радиуса (точка на краю = 1).
-    local TEXT_HIDE_THRESHOLD = tonumber(pick(config, "TextHideThreshold", "textHideThreshold")) or 1
-
     local sweepEnabled = pick(config, "Animated", "animated", "Sweep", "sweep")
     if sweepEnabled == nil then sweepEnabled = pick(radarCfg, "sweep", "Sweep") end
     if sweepEnabled == nil then sweepEnabled = true end
     local sweepSpeed = tonumber(pick(config, "SweepSpeed", "sweepSpeed")) or 110
 
     local worldViewEnabled = pick(config, "WorldView", "worldView") == true
-    local MAX_WORLD_PARTS = 200
+    local MAX_WORLD_PARTS = 400
     local PART_UPDATE_INTERVAL = 0.1
 
     local zoneCfg = pick(config, "VisibleZone", "visibleZone") or {}
@@ -2253,7 +2248,11 @@ function createRadar(config)
     local WINDOW_SIZE, WINDOW_HEIGHT = 220, 260
     local RADAR_SIZE = 190
     local RADIUS_PX = RADAR_SIZE * 0.5
+    local RADAR_TOP = 46
     local tinfo = TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+
+    -- Дальность WorldView: все детали в пределах 2*Size от игрока
+    local function worldRange() return Size * 2 end
 
     local connections = {}
     local function connect(signal, fn)
@@ -2379,18 +2378,23 @@ function createRadar(config)
         if input == dragInput and dragging then update(input) end
     end)
 
+    -- Квадрат радара. Сам радар не обрезает детей (обрезку делает radarClip и маска)
     local radar = Instance.new("Frame")
     radar.Name = "Radar"
     radar.Size = UDim2.fromOffset(RADAR_SIZE, RADAR_SIZE)
-    radar.Position = UDim2.new(0.5, -RADAR_SIZE / 2, 0, 46)
+    radar.Position = UDim2.new(0.5, -RADAR_SIZE / 2, 0, RADAR_TOP)
     radar.BackgroundColor3 = cRadar()
     radar.BackgroundTransparency = tRadar()
     radar.BorderSizePixel = 0
-    radar.ClipsDescendants = true
+    radar.ClipsDescendants = false
     radar.ZIndex = 2
     radar.Parent = body
 
-    -- Контейнер всего содержимого радара (прямоугольная обрезка по квадрату)
+    local radarRound = Instance.new("UICorner")
+    radarRound.CornerRadius = UDim.new(1, 0)
+    radarRound.Parent = radar
+
+    -- Прямоугольная обрезка всего содержимого радара по квадрату
     local radarClip = Instance.new("Frame")
     radarClip.Name = "Clip"
     radarClip.Size = UDim2.new(1, 0, 1, 0)
@@ -2398,18 +2402,6 @@ function createRadar(config)
     radarClip.ClipsDescendants = true
     radarClip.ZIndex = 2
     radarClip.Parent = radar
-
-    local radarCorner = Instance.new("UICorner")
-    radarCorner.CornerRadius = UDim.new(1, 0)
-    radarCorner.Parent = radar
-
-    local radarStroke = Instance.new("UIStroke")
-    radarStroke.Color = WHITE
-    radarStroke.Thickness = 2.5
-    radarStroke.Transparency = tBorder()
-    radarStroke.ZIndex = 100
-    radarStroke.Parent = radar
-    local radarBorderGrad = Fx.addBorderGradient(radarStroke, cBorder(), depth)
 
     -- === VisibleZone: circle ===
     local zoneHolder = Instance.new("Frame")
@@ -2442,11 +2434,9 @@ function createRadar(config)
     zoneCircleStroke.Transparency = 0.15
     zoneCircleStroke.Parent = zoneCircle
 
-    -- === VisibleZone: triangle (без Drawing API) ===
-    -- Клин 90° (±45° от направления взгляда) строится одним повёрнутым квадратом,
-    -- у которого угол находится в точке цели. Его вторая сторона совпадает с
-    -- направлением края. Края — тонкие вытянутые Frame. Всё, что выходит за круг,
-    -- закрывает маска ниже.
+    -- === VisibleZone: triangle (только Frame, без Drawing API) ===
+    -- Все элементы имеют AnchorPoint (0.5, 0.5), поэтому поворот идёт вокруг их центра,
+    -- а позиция задаётся центром. Клин 90° = квадрат, у которого угол находится в точке цели.
     local triHolder = Instance.new("Frame")
     triHolder.Name = "Triangle"
     triHolder.BackgroundTransparency = 1
@@ -2457,7 +2447,7 @@ function createRadar(config)
 
     local wedge = Instance.new("Frame")
     wedge.Name = "Wedge"
-    wedge.AnchorPoint = Vector2.new(0, 0)
+    wedge.AnchorPoint = Vector2.new(0.5, 0.5)
     wedge.Size = UDim2.fromOffset(RADAR_SIZE * 2, RADAR_SIZE * 2)
     wedge.BackgroundColor3 = zoneColor
     wedge.BackgroundTransparency = 0.55
@@ -2467,7 +2457,7 @@ function createRadar(config)
 
     local function makeEdge()
         local e = Instance.new("Frame")
-        e.AnchorPoint = Vector2.new(0, 0.5)
+        e.AnchorPoint = Vector2.new(0.5, 0.5)
         e.Size = UDim2.fromOffset(RADAR_SIZE * 2, 2)
         e.BackgroundColor3 = zoneColor
         e.BackgroundTransparency = 0.15
@@ -2490,12 +2480,34 @@ function createRadar(config)
     updateVisibleZone()
 
     -- === Маска круга ===
-    -- Всё, что за пределами круга радара, закрывается цветом фона.
-    -- Маска стоит выше всех слоёв радара (ZIndex 1000), поэтому части мира,
-    -- зоны, точки и текст не видны за кругом, но полностью видны внутри него.
-    local maskPieces = {}
+    -- Всё за пределами круга закрывается полосками, которые по цвету совпадают с окном
+    -- (с учётом градиента и блика тела окна). Стоят на ZIndex 1000 внутри radarClip.
+    local maskRows = {}
+
+    local function maskColorAt(yAbs)
+        local v = math.clamp(1 - 0.30 * depth, 0, 1)
+        local f = math.clamp(yAbs / WINDOW_HEIGHT, 0, 1)
+        local m = 1 + (v - 1) * f
+        local c = cBg()
+        local base = Color3.new(c.R * m, c.G * m, c.B * m)
+        local sheenA = math.clamp(0.12 * depth, 0, 1) * math.max(1 - yAbs / (WINDOW_HEIGHT * 0.5), 0)
+        return base:Lerp(WHITE, sheenA)
+    end
+
+    local function refreshMask()
+        for _, m in ipairs(maskRows) do
+            m.frame.BackgroundColor3 = maskColorAt(m.y)
+        end
+    end
+
+    local function setMaskTransparency(t, info)
+        for _, m in ipairs(maskRows) do
+            tween(m.frame, info or tinfo, { BackgroundTransparency = t }, info == nil)
+        end
+    end
+
     local function buildMask()
-        local R = RADAR_SIZE * 0.5
+        local R = RADIUS_PX
         local H = 2
         local rows = math.floor(RADAR_SIZE / H)
         for i = 0, rows - 1 do
@@ -2504,23 +2516,43 @@ function createRadar(config)
             local w = math.sqrt(math.max(R * R - yc * yc, 0))
             local gap = R - w
             if gap > 0.25 then
+                local yAbs = RADAR_TOP + R + yc
                 for _, x in ipairs({ -R, w }) do
                     local p = Instance.new("Frame")
                     p.Name = "Mask"
                     p.AnchorPoint = Vector2.new(0, 0)
                     p.Position = UDim2.new(0.5, x, 0.5, y0)
                     p.Size = UDim2.fromOffset(gap, H)
-                    p.BackgroundColor3 = cBg()
+                    p.BackgroundColor3 = maskColorAt(yAbs)
                     p.BackgroundTransparency = 0
                     p.BorderSizePixel = 0
                     p.ZIndex = 1000
                     p.Parent = radarClip
-                    table.insert(maskPieces, p)
+                    table.insert(maskRows, { frame = p, y = yAbs })
                 end
             end
         end
     end
     buildMask()
+
+    -- Обводка круга. Отдельный слой поверх маски, поэтому её не закрывает.
+    local ring = Instance.new("Frame")
+    ring.Name = "Ring"
+    ring.BackgroundTransparency = 1
+    ring.Size = UDim2.new(1, 0, 1, 0)
+    ring.ZIndex = 1001
+    ring.Parent = radar
+
+    local ringCorner = Instance.new("UICorner")
+    ringCorner.CornerRadius = UDim.new(1, 0)
+    ringCorner.Parent = ring
+
+    local ringStroke = Instance.new("UIStroke")
+    ringStroke.Color = WHITE
+    ringStroke.Thickness = 2.5
+    ringStroke.Transparency = tBorder()
+    ringStroke.Parent = ring
+    local ringBorderGrad = Fx.addBorderGradient(ringStroke, cBorder(), depth)
 
     -- === WorldView ===
     local worldViewContainer = Instance.new("Frame")
@@ -2592,7 +2624,8 @@ function createRadar(config)
     end
 
     local function updateTerrainView(centerPos)
-        local extent = math.min(Size * 1.5, TERRAIN_MAX_EXTENT)
+        local range = worldRange()
+        local extent = math.min(range, TERRAIN_MAX_EXTENT)
         local region = Region3.new(
             Vector3.new(centerPos.X - extent, centerPos.Y - TERRAIN_Y_DOWN, centerPos.Z - extent),
             Vector3.new(centerPos.X + extent, centerPos.Y + TERRAIN_Y_UP,   centerPos.Z + extent)
@@ -2614,8 +2647,8 @@ function createRadar(config)
 
         local tr, tg, tb = terrainTint()
 
-        local pixelsPerStud = RADIUS_PX / Size
-        local cellSizeStuds = (Size * 2) / TERRAIN_GRID
+        local pixelsPerStud = RADIUS_PX / range
+        local cellSizeStuds = (extent * 2) / TERRAIN_GRID
         local cellSizePixels = cellSizeStuds * pixelsPerStud + 2
 
         for gx = 0, TERRAIN_GRID - 1 do
@@ -2803,12 +2836,12 @@ function createRadar(config)
         return ui
     end
 
-    -- Обновляет данные кэша и рисует ближайшие детали.
-    -- Расстояние считается по XZ (высота не влияет на видимость).
-    -- Ближайшие MAX_WORLD_PARTS выбираются до сортировки по высоте,
-    -- поэтому высокие детали (крыши) не отбрасываются лимитом.
+    -- Обновляет данные кэша и рисует детали в пределах 2*Size от игрока.
+    -- Расстояние считается по XZ (высота не влияет на попадание в радиус).
+    -- Масштаб: 2*Size соответствует радиусу круга.
     local function updateWorldViewParts(centerPos, character)
-        local pps = RADIUS_PX / Size
+        local range = worldRange()
+        local pps = RADIUS_PX / range
         local cx, cz = centerPos.X, centerPos.Z
         local candidates = {}
 
@@ -2824,11 +2857,11 @@ function createRadar(config)
                     local dx = entry.pos.X - cx
                     local dz = entry.pos.Z - cz
                     local dist = math.sqrt(dx * dx + dz * dz)
-                    -- дешёвый предфильтр: любая проекция укладывается в 3 полудиагонали
-                    if dist <= Size + entry.size.Magnitude * 1.5 then
+                    -- дешёвый предфильтр: любая проекция укладывается в 1.5 диагонали детали
+                    if dist <= range + entry.size.Magnitude * 1.5 then
                         if not (character and part:IsDescendantOf(character)) then
                             local fp = footprintOf(entry)
-                            if dist <= Size + fp.bound then
+                            if dist <= range + fp.bound then
                                 entry.fp = fp
                                 entry.dist = dist
                                 candidates[#candidates + 1] = entry
@@ -2839,6 +2872,7 @@ function createRadar(config)
             end
         end
 
+        -- Если деталей больше лимита, берём ближайшие
         table.sort(candidates, function(a, b) return a.dist < b.dist end)
 
         local count = math.min(#candidates, MAX_WORLD_PARTS)
@@ -3060,10 +3094,7 @@ function createRadar(config)
         if direction.Magnitude > 0 then direction = direction.Unit * normalizedDistance end
 
         object.point.Position = UDim2.new(0.5 + direction.X * 0.5, 0, 0.5 - direction.Y * 0.5, 0)
-
-        if object.text then
-            object.text.Visible = not (TEXT_HIDE_THRESHOLD < 1 and normalizedDistance >= TEXT_HIDE_THRESHOLD)
-        end
+        if object.text then object.text.Visible = true end
     end
 
     local renderName = "CustomRadarUpdate_" .. tostring({})
@@ -3101,9 +3132,9 @@ function createRadar(config)
             end
         end
 
-        local apex = UDim2.new(0.5 + zoneDir.X * 0.5, 0, 0.5 - zoneDir.Y * 0.5, 0)
-        zoneHolder.Position = apex
-
+        local apexX = 0.5 + zoneDir.X * 0.5
+        local apexY = 0.5 - zoneDir.Y * 0.5
+        zoneHolder.Position = UDim2.new(apexX, 0, apexY, 0)
         zoneHolder.Visible = zoneEnabled and zoneShape == "circle"
 
         local showTriangle = false
@@ -3115,7 +3146,7 @@ function createRadar(config)
             if flat and flat.Magnitude > 0.001 then
                 flat = flat.Unit
 
-                -- Угол направления взгляда цели в экранных координатах (0 = вверх)
+                -- Угол направления взгляда цели в экранной системе (0 = вверх)
                 local a = math.atan2(flat.X, -flat.Z)
 
                 -- Вычитаем поворот камеры, чтобы треугольник был относительно экрана
@@ -3127,18 +3158,28 @@ function createRadar(config)
                 end
                 a = a + math.rad(zoneRotation)
 
-                local deg = math.deg(a)
+                -- Единичные векторы краёв на экране (Y вниз):
+                -- край влево = направление a-45°, край вправо = a+45°
+                local function dirOf(t) return Vector2.new(math.sin(t), -math.cos(t)) end
+                local u = dirOf(a - math.rad(45))
+                local v = dirOf(a + math.rad(45))
 
-                -- Края клина лежат на направлениях a-45° и a+45°.
-                -- Экранный угол луча = направление - 90°, поэтому:
-                --   левый край: a-135°, правый край: a-45°
-                -- Квадрат-клин: локальная ось X = левый край, Y = правый край.
-                wedge.Position = apex
-                wedge.Rotation = deg - 135
-                edgeL.Position = apex
-                edgeL.Rotation = deg - 135
-                edgeR.Position = apex
-                edgeR.Rotation = deg - 45
+                local L = RADAR_SIZE * 2
+                local half = L * 0.5
+
+                -- Квадрат-клин: угол в точке цели, центр = точка + (u+v)*L/2
+                local sq = (u + v) * half
+                wedge.Position = UDim2.new(apexX, sq.X, apexY, sq.Y)
+                wedge.Rotation = math.deg(math.atan2(u.Y, u.X))
+
+                -- Края: центр = точка + направление*L/2
+                local eu = u * half
+                edgeL.Position = UDim2.new(apexX, eu.X, apexY, eu.Y)
+                edgeL.Rotation = math.deg(math.atan2(u.Y, u.X))
+
+                local ev = v * half
+                edgeR.Position = UDim2.new(apexX, ev.X, apexY, ev.Y)
+                edgeR.Rotation = math.deg(math.atan2(v.Y, v.X))
 
                 showTriangle = true
             end
@@ -3160,6 +3201,8 @@ function createRadar(config)
         tween(shadow, fade, { ImageTransparency = tShadow() })
         tween(depthParts.sheen, fade, { BackgroundTransparency = 0 })
         tween(depthParts.gloss, fade, { BackgroundTransparency = 0 })
+        setMaskTransparency(1, nil)
+        setMaskTransparency(0, fade)
     end
 
     local function playOutro(done)
@@ -3170,6 +3213,7 @@ function createRadar(config)
         tween(shadow, ti, { ImageTransparency = 1 })
         tween(depthParts.sheen, ti, { BackgroundTransparency = 1 })
         tween(depthParts.gloss, ti, { BackgroundTransparency = 1 })
+        setMaskTransparency(1, ti)
         task.delay(0.24, done)
     end
 
@@ -3290,9 +3334,6 @@ function createRadar(config)
         v = pick(tbl, "CenterOffset", "centerOffset")
         if v ~= nil then CenterOffset = v or Vector3.zero end
 
-        v = pick(tbl, "TextHideThreshold", "textHideThreshold")
-        if v ~= nil then TEXT_HIDE_THRESHOLD = tonumber(v) or TEXT_HIDE_THRESHOLD end
-
         v = pick(tbl, "Animated", "animated", "Sweep", "sweep")
         if v ~= nil then sweepEnabled = v == true sweepHolder.Visible = sweepEnabled and not worldViewEnabled end
 
@@ -3342,9 +3383,7 @@ function createRadar(config)
             if c then
                 bg.color = c
                 tween(body, tinfo, { BackgroundColor3 = c })
-                for _, p in ipairs(maskPieces) do
-                    tween(p, tinfo, { BackgroundColor3 = c })
-                end
+                refreshMask()
             end
             local t = pick(n, "transparency", "Transparency")
             if t ~= nil then bg.transparency = t tween(body, tinfo, { BackgroundTransparency = t }) end
@@ -3360,10 +3399,10 @@ function createRadar(config)
             if t ~= nil then
                 borderCfg.transparency = t
                 tween(frameStroke, tinfo, { Transparency = t })
-                tween(radarStroke, tinfo, { Transparency = t })
+                tween(ringStroke, tinfo, { Transparency = t })
             end
             frameBorderGrad.set(cBorder(), depth)
-            radarBorderGrad.set(cBorder(), depth)
+            ringBorderGrad.set(cBorder(), depth)
         end
 
         n = pick(tbl, "Corner", "corner")
@@ -3451,7 +3490,8 @@ function createRadar(config)
             depth = Fx.depthStrength(tbl)
             depthParts.update(depth)
             frameBorderGrad.set(cBorder(), depth)
-            radarBorderGrad.set(cBorder(), depth)
+            ringBorderGrad.set(cBorder(), depth)
+            refreshMask()
         end
     end
     api.ApplyPreset = api.SetCustomWindow
@@ -3463,7 +3503,7 @@ function createRadar(config)
         for _, ui in pairs(worldUIObjects) do ui:Destroy() end
         worldUIObjects = {}
         partCache = {}
-        maskPieces = {}
+        maskRows = {}
         gui:Destroy()
     end
 
