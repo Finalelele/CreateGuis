@@ -2214,10 +2214,13 @@ function createRadar(config)
     local function cCross()  return pick(crosshairCfg, "color", "Color") or Color3.fromRGB(60, 68, 90) end
     local function tShadow() return pick(shadowCfg, "transparency", "Transparency") or 0.55 end
 
+    -- Единичный вектор на экране (Y вниз) для угла t, 0 = вверх
+    local function dirOf(t) return Vector2.new(math.sin(t), -math.cos(t)) end
+
     local Name         = pick(config, "Name", "name")         or "CustomRadar"
     local Title        = pick(config, "Title", "title")       or "Radar"
     local Position     = pick(config, "Position", "position") or UDim2.new(0.03, 0, 0.3, 0)
-    -- Size — диаметр круга в studs. Дальше внутри модуля используется радиус Size/2.
+    -- Size — диаметр круга в studs. Внутри модуля дальше используется радиус.
     local Size         = math.max((tonumber(pick(config, "Size", "size")) or 100) * 0.5, 0.01)
     local Scale        = tonumber(pick(config, "Scale", "scale")) or 1
     local Range        = math.max(tonumber(pick(config, "Range", "range")) or 100, 0)
@@ -2228,18 +2231,52 @@ function createRadar(config)
     if sweepEnabled == nil then sweepEnabled = pick(radarCfg, "sweep", "Sweep") end
     if sweepEnabled == nil then sweepEnabled = true end
     local sweepSpeed = tonumber(pick(config, "SweepSpeed", "sweepSpeed")) or 110
+    -- Угол сканера накапливается: смена скорости меняет только шаг, а не позицию
+    local sweepAngle = 0
 
     local worldViewEnabled = pick(config, "WorldView", "worldView") == true
-    local MAX_WORLD_PARTS = 1000
+    local MAX_WORLD_PARTS = math.huge
     local PART_UPDATE_INTERVAL = 0.1
+    local WORLD_MULT = 5
 
-    local zoneCfg = pick(config, "VisibleZone", "visibleZone") or {}
+    -- VisibleZone -------------------------------------------------------
+    local zoneCfg      = pick(config, "VisibleZone", "visibleZone") or {}
     local zoneEnabled  = zoneCfg.enabled ~= false
-    local zoneShape    = tostring(pick(zoneCfg, "shape", "Shape") or "circle"):lower()
-    local zoneWidth    = tonumber(pick(zoneCfg, "width", "Width") or 100)
-    local zoneRotation = tonumber(pick(zoneCfg, "rotation", "Rotation") or 0)
+    local zoneShape    = "circle"
+    local zoneWidth    = 100
+    local zoneRotation = 0
+    local zoneAngle    = 90   -- угол клина в градусах (1..180)
+    local zoneRange    = 10   -- дальность клина и длина полосок, в studs
     local zoneColor    = pick(zoneCfg, "color", "Color") or accentColor()
     local zoneTarget   = pick(zoneCfg, "target", "Target") or Players.LocalPlayer
+
+    local function readZoneNumbers(src)
+        local w = pick(src, "width", "Width")
+        if w ~= nil then zoneWidth = tonumber(w) or zoneWidth end
+        local r = pick(src, "rotation", "Rotation")
+        if r ~= nil then zoneRotation = tonumber(r) or zoneRotation end
+        local a = pick(src, "angle", "Angle")
+        if a ~= nil then zoneAngle = tonumber(a) or zoneAngle end
+        local rg = pick(src, "range", "Range")
+        if rg ~= nil then zoneRange = tonumber(rg) or zoneRange end
+    end
+
+    -- shape может быть строкой ("circle") или таблицей {shape = "...", width = ..., ...}
+    local function applyZoneShape(src)
+        if type(src) == "string" then
+            zoneShape = src:lower()
+            return
+        end
+        if type(src) ~= "table" then return end
+        readZoneNumbers(src)
+        local nested = pick(src, "shape", "Shape")
+        if type(nested) == "table" then
+            applyZoneShape(nested)
+        elseif nested ~= nil then
+            zoneShape = tostring(nested):lower()
+        end
+    end
+    applyZoneShape(zoneCfg)
 
     local startVisible = pick(config, "Visible", "visible")
     if startVisible == nil then startVisible = true end
@@ -2252,10 +2289,7 @@ function createRadar(config)
     local RADAR_TOP = 46
     local tinfo = TweenInfo.new(0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
-    -- Дальность WorldView: все детали в пределах Size * WORLD_MULT от игрока.
-    -- Масштаб WorldView подгоняется под эту дальность, иначе детали дальше Size
-    -- уйдут за круг и будут срезаны маской.
-    local WORLD_MULT = 5
+    -- Дальность WorldView: Size(радиус) * WORLD_MULT
     local function worldRange() return Size * WORLD_MULT end
 
     local connections = {}
@@ -2382,7 +2416,7 @@ function createRadar(config)
         if input == dragInput and dragging then update(input) end
     end)
 
-    -- Квадрат радара. Сам радар не обрезает детей (обрезку делает radarClip и маска)
+    -- Квадрат радара. Обрезку содержимого делает radarClip
     local radar = Instance.new("Frame")
     radar.Name = "Radar"
     radar.Size = UDim2.fromOffset(RADAR_SIZE, RADAR_SIZE)
@@ -2398,7 +2432,6 @@ function createRadar(config)
     radarRound.CornerRadius = UDim.new(1, 0)
     radarRound.Parent = radar
 
-    -- Прямоугольная обрезка всего содержимого радара по квадрату
     local radarClip = Instance.new("Frame")
     radarClip.Name = "Clip"
     radarClip.Size = UDim2.new(1, 0, 1, 0)
@@ -2438,9 +2471,10 @@ function createRadar(config)
     zoneCircleStroke.Transparency = 0.15
     zoneCircleStroke.Parent = zoneCircle
 
-    -- === VisibleZone: triangle (только Frame, без Drawing API) ===
-    -- Все элементы имеют AnchorPoint (0.5, 0.5), поэтому поворот идёт вокруг их центра,
-    -- а позиция задаётся центром. Клин 90° = квадрат, у которого угол находится в точке цели.
+    -- === VisibleZone: triangle (сектор) ===
+    -- Заливка: горизонтальные полоски по 1px, в каждой ширина = пересечение сектора
+    -- (два полупространства по краям и круг дальности). Пул полосок создаётся один раз.
+    -- Края: тонкие Frame с центром в середине отрезка (AnchorPoint 0.5).
     local triHolder = Instance.new("Frame")
     triHolder.Name = "Triangle"
     triHolder.BackgroundTransparency = 1
@@ -2449,15 +2483,19 @@ function createRadar(config)
     triHolder.ZIndex = 400
     triHolder.Parent = radarClip
 
-    local wedge = Instance.new("Frame")
-    wedge.Name = "Wedge"
-    wedge.AnchorPoint = Vector2.new(0.5, 0.5)
-    wedge.Size = UDim2.fromOffset(RADAR_SIZE * 2, RADAR_SIZE * 2)
-    wedge.BackgroundColor3 = zoneColor
-    wedge.BackgroundTransparency = 0.55
-    wedge.BorderSizePixel = 0
-    wedge.ZIndex = 400
-    wedge.Parent = triHolder
+    local sectorRows = {}
+    for i = 1, RADAR_SIZE do
+        local row = Instance.new("Frame")
+        row.Name = "SectorRow"
+        row.AnchorPoint = Vector2.new(0, 0)
+        row.BackgroundColor3 = zoneColor
+        row.BackgroundTransparency = 0.55
+        row.BorderSizePixel = 0
+        row.ZIndex = 400
+        row.Visible = false
+        row.Parent = triHolder
+        sectorRows[i] = row
+    end
 
     local function makeEdge()
         local e = Instance.new("Frame")
@@ -2473,19 +2511,61 @@ function createRadar(config)
     local edgeL = makeEdge()
     local edgeR = makeEdge()
 
+    -- Диапазон x для строки y (в px от центра) внутри сектора; nil если строка пуста.
+    -- Сектор = круг радиуса L ∩ полупространство по левому краю ∩ полупространство по правому.
+    local function sectorSpan(y, ax, ay, pu, pv, L)
+        local dy = y - ay
+        local s = L * L - dy * dy
+        if s < 0 then return nil end
+        local r = math.sqrt(s)
+        local lo, hi = ax - r, ax + r
+        -- ограничение n·((x,y)-A) >= 0 при фиксированном y: nx*(x-ax) >= -ny*dy
+        for _, n in ipairs({ pu, pv }) do
+            local rhs = -n.Y * dy
+            if math.abs(n.X) < 1e-9 then
+                if rhs > 0 then return nil end
+            elseif n.X > 0 then
+                lo = math.max(lo, ax + rhs / n.X)
+            else
+                hi = math.min(hi, ax + rhs / n.X)
+            end
+        end
+        if hi <= lo then return nil end
+        return lo, hi
+    end
+
+    local function fillSector(ax, ay, pu, pv, L)
+        local R = RADIUS_PX
+        for i, row in ipairs(sectorRows) do
+            local y = -R + (i - 1)
+            local lo, hi = sectorSpan(y + 0.5, ax, ay, pu, pv, L)
+            if lo then
+                row.Position = UDim2.new(0.5, lo, 0.5, y)
+                row.Size = UDim2.fromOffset(hi - lo, 1)
+                row.Visible = true
+            else
+                row.Visible = false
+            end
+        end
+    end
+
     local function updateVisibleZone()
         zoneCircle.BackgroundColor3 = zoneColor
         zoneCircleStroke.Color = zoneColor
         zoneCircle.Size = UDim2.fromOffset(zoneWidth, zoneWidth)
-        wedge.BackgroundColor3 = zoneColor
         edgeL.BackgroundColor3 = zoneColor
         edgeR.BackgroundColor3 = zoneColor
+        for _, row in ipairs(sectorRows) do
+            row.BackgroundColor3 = zoneColor
+        end
     end
     updateVisibleZone()
 
     -- === Маска круга ===
-    -- Всё за пределами круга закрывается полосками, которые по цвету совпадают с окном
-    -- (с учётом градиента и блика тела окна). Стоят на ZIndex 1000 внутри radarClip.
+    -- Всё за пределами круга закрывается полосками с градиентом под фон окна.
+    -- Маска собрана из боковых полосок (строки по 1px), колпачков сверху и снизу
+    -- (столбцы по 1px) и четырёх углов. Ширина или высота полоски берётся по самой
+    -- дальней от центра точке, поэтому маска не заходит внутрь круга.
     local maskRows = {}
 
     local function maskColorAt(yAbs)
@@ -2510,7 +2590,6 @@ function createRadar(config)
         end
     end
 
-    -- Одна полоска маски. Цвет задаётся градиентом по высоте, чтобы совпадать с фоном окна.
     local function addMaskPiece(x0, y0, x1, y1)
         local p = Instance.new("Frame")
         p.Name = "Mask"
@@ -2533,16 +2612,11 @@ function createRadar(config)
         table.insert(maskRows, { frame = p, grad = g, yTop = yTop, yBot = yBot })
     end
 
-    -- Маска круга собрана из трёх групп, каждая режет круг по своей оси,
-    -- чтобы не было ступенек: боковые полоски (строки по 1px), колпачки сверху
-    -- и снизу (столбцы по 1px) и четыре угла. Ширина или высота полоски берётся
-    -- по самой дальней от центра точке полоски, поэтому маска не заходит в круг.
     local function buildMask()
         local R = RADIUS_PX
-        local E = 2                          -- выход за квадрат, лишнее режет radarClip
-        local A = math.floor(R * 0.70710678) -- граница между боковыми и колпачковыми зонами
+        local E = 2
+        local A = math.floor(R * 0.70710678)
 
-        -- боковые полоски
         for y = -A, A - 1 do
             local maxAbs = math.max(math.abs(y), math.abs(y + 1))
             local w = math.sqrt(math.max(R * R - maxAbs * maxAbs, 0))
@@ -2550,7 +2624,6 @@ function createRadar(config)
             addMaskPiece(w, y, R + E, y + 1)
         end
 
-        -- колпачки сверху и снизу
         for x = -A, A - 1 do
             local maxAbs = math.max(math.abs(x), math.abs(x + 1))
             local h = math.sqrt(math.max(R * R - maxAbs * maxAbs, 0))
@@ -2558,7 +2631,6 @@ function createRadar(config)
             addMaskPiece(x, h, x + 1, R + E)
         end
 
-        -- углы (целиком за пределами круга)
         addMaskPiece(A, A, R + E, R + E)
         addMaskPiece(-R - E, A, -A, R + E)
         addMaskPiece(A, -R - E, R + E, -A)
@@ -2566,7 +2638,7 @@ function createRadar(config)
     end
     buildMask()
 
-    -- Обводка круга. Отдельный слой поверх маски, поэтому её не закрывает.
+    -- Обводка круга на отдельном слое поверх маски
     local ring = Instance.new("Frame")
     ring.Name = "Ring"
     ring.BackgroundTransparency = 1
@@ -2603,7 +2675,7 @@ function createRadar(config)
     worldViewInner.Position = UDim2.new(0.5, 0, 0.5, 0)
     worldViewInner.Parent = worldViewContainer
 
-    -- === Terrain: сетка ячеек + цвета материалов ===
+    -- === Terrain ===
     local TERRAIN_GRID = 24
     local TERRAIN_RES = 8
     local TERRAIN_Y_UP = 40
@@ -2781,6 +2853,7 @@ function createRadar(config)
     createCross(true)
     createCross(false)
 
+    -- === Сканер ===
     local sweepHolder = Instance.new("Frame")
     sweepHolder.Name = "Sweep"
     sweepHolder.BackgroundTransparency = 1
@@ -2811,12 +2884,12 @@ function createRadar(config)
         table.insert(sweepLines, line)
     end
 
-    --================================================================
-    --  КЭШ ЧАСТЕЙ WORKSPACE
-    --  Скан один раз, дальше новые и удалённые части ловим событиями.
-    --================================================================
-    local partCache = {}      -- [BasePart] = entry
-    local worldUIObjects = {} -- [BasePart] = Frame
+    -- === Кэш частей workspace ===
+    -- partCache: [BasePart] = данные детали. worldUIObjects: [BasePart] = Frame.
+    -- worldChosen: детали, выбранные для текущего набора (с ссылкой на Frame и ZIndex).
+    local partCache = {}
+    local worldUIObjects = {}
+    local worldChosen = {}
 
     local function makeEntry(inst)
         return {
@@ -2867,33 +2940,30 @@ function createRadar(config)
         return ui
     end
 
-    -- Обновляет данные кэша и рисует детали в пределах Size*WORLD_MULT от игрока.
-    -- Центр отсчёта: позиция игрока (HRP), не камера.
-    -- Расстояние считается по XZ (высота не влияет на попадание в радиус).
-    -- Масштаб: дальность WorldView соответствует радиусу круга.
-    -- Слои: сортировка по верхней грани детали (Y + size.Y/2) по возрастанию,
-    -- каждая следующая деталь получает ZIndex выше, поэтому крыши рисуются над землёй.
-    local function updateWorldViewParts(centerPos, character)
+    -- Выбор набора деталей (вызывается по таймеру из Heartbeat):
+    -- дальность по XZ от игрока, ближние детали, слои по верхней грани.
+    local function selectWorldParts(centerPos, character)
         local range = worldRange()
-        local pps = RADIUS_PX / range
         local cx, cz = centerPos.X, centerPos.Z
         local candidates = {}
 
         for part, entry in pairs(partCache) do
             if part.Parent then
-                entry.pos = part.Position
-                entry.cf = part.CFrame
-                entry.size = part.Size
-                entry.color = part.Color
-                entry.transparency = part.Transparency
-
-                if entry.transparency < 1 and entry.size.Magnitude > 0.1 then
-                    local dx = entry.pos.X - cx
-                    local dz = entry.pos.Z - cz
+                local pos = part.Position
+                local size = part.Size
+                local tr = part.Transparency
+                local ext = size.Magnitude
+                if tr < 1 and ext > 0.1 then
+                    local dx = pos.X - cx
+                    local dz = pos.Z - cz
                     local dist = math.sqrt(dx * dx + dz * dz)
-                    -- дешёвый предфильтр: любая проекция укладывается в 1.5 диагонали детали
-                    if dist <= range + entry.size.Magnitude * 1.5 then
+                    if dist <= range + ext * 1.5 then
                         if not (character and part:IsDescendantOf(character)) then
+                            entry.pos = pos
+                            entry.cf = part.CFrame
+                            entry.size = size
+                            entry.color = part.Color
+                            entry.transparency = tr
                             local fp = footprintOf(entry)
                             if dist <= range + fp.bound then
                                 entry.fp = fp
@@ -2906,7 +2976,6 @@ function createRadar(config)
             end
         end
 
-        -- Если деталей больше лимита, берём ближайшие
         table.sort(candidates, function(a, b) return a.dist < b.dist end)
 
         local count = math.min(#candidates, MAX_WORLD_PARTS)
@@ -2916,8 +2985,6 @@ function createRadar(config)
             e.topY = e.pos.Y + e.size.Y * 0.5
             chosen[i] = e
         end
-
-        -- Порядок слоёв: более высокие детали рисуются выше
         table.sort(chosen, function(a, b) return a.topY < b.topY end)
 
         for _, ui in pairs(worldUIObjects) do
@@ -2926,58 +2993,85 @@ function createRadar(config)
 
         for i, e in ipairs(chosen) do
             local ui = worldUIObjects[e.part] or createWorldUI(e.part)
-            local fp = e.fp
-
-            ui.BackgroundColor3 = e.color
+            e.ui = ui
             ui.BackgroundTransparency = 0.2
-
-            local corner = ui:FindFirstChild("Corner")
-            corner.CornerRadius = (fp.kind == "circle") and UDim.new(1, 0) or UDim.new(0, 0)
-
-            ui.Size = UDim2.fromOffset(math.max(fp.w * pps, 2), math.max(fp.h * pps, 2))
-            ui.Position = UDim2.new(0.5, (e.pos.X - cx) * pps, 0.5, (e.pos.Z - cz) * pps)
-            ui.Rotation = fp.rot
             ui.ZIndex = 10 + i
-            ui.Visible = true
+        end
+
+        worldChosen = chosen
+    end
+
+    -- Расстановка выбранных деталей (каждый кадр из Heartbeat):
+    -- свежие позиция и поворот, размер и положение в масштабе круга.
+    local function placeWorldParts(centerPos)
+        local range = worldRange()
+        local pps = RADIUS_PX / range
+        local cx, cz = centerPos.X, centerPos.Z
+
+        for _, e in ipairs(worldChosen) do
+            local part = e.part
+            local ui = e.ui
+            if ui and ui.Parent and part.Parent then
+                local pos = part.Position
+                e.pos = pos
+                e.cf = part.CFrame
+                e.size = part.Size
+                e.color = part.Color
+
+                local fp = footprintOf(e)
+                ui.BackgroundColor3 = e.color
+
+                local corner = ui:FindFirstChild("Corner")
+                if corner then
+                    corner.CornerRadius = (fp.kind == "circle") and UDim.new(1, 0) or UDim.new(0, 0)
+                end
+
+                ui.Size = UDim2.fromOffset(math.max(fp.w * pps, 2), math.max(fp.h * pps, 2))
+                ui.Position = UDim2.new(0.5, (pos.X - cx) * pps, 0.5, (pos.Z - cz) * pps)
+                ui.Rotation = fp.rot
+                ui.Visible = true
+            end
         end
     end
 
+    -- === Heartbeat: всё, что относится к WorldView ===
     local lastPos = Vector3.new(0, 0, 0)
     local lastPartUpdate = 0
     local lastTerrainUpdate = 0
 
     connect(RunService.Heartbeat, function()
         if not worldViewEnabled or not enabled then return end
+
         local character = Players.LocalPlayer.Character
-        if not character then return end
-        local hrp = character:FindFirstChild("HumanoidRootPart")
-        if not hrp then return end
+        local hrp = character and character:FindFirstChild("HumanoidRootPart")
         local camera = workspace.CurrentCamera
-        if not camera then return end
+        if not hrp or not camera then return end
 
         local centerPos = hrp.Position
+
+        -- Поворот слоя: взгляд камеры смотрит вверх радара
         local look = camera.CFrame.LookVector
         local fwd = Vector3.new(look.X, 0, look.Z)
-        if fwd.Magnitude < 0.001 then return end
-        fwd = fwd.Unit
+        if fwd.Magnitude > 0.001 then
+            fwd = fwd.Unit
+            worldViewInner.Rotation = -math.deg(math.atan2(fwd.X, -fwd.Z))
+        end
 
-        -- Поворот мира так, чтобы взгляд камеры смотрел вверх радара
-        local camAngle = math.deg(math.atan2(fwd.X, -fwd.Z))
-        worldViewInner.Rotation = -camAngle
-
+        -- Набор деталей и террейн: по таймеру или при смещении игрока
         local now = os.clock()
-        local movedDist = (centerPos - lastPos).Magnitude
-
-        if movedDist > 1 or (now - lastPartUpdate > PART_UPDATE_INTERVAL) then
+        if (centerPos - lastPos).Magnitude > 1 or now - lastPartUpdate > PART_UPDATE_INTERVAL then
             lastPos = centerPos
             lastPartUpdate = now
-            updateWorldViewParts(centerPos, character)
+            selectWorldParts(centerPos, character)
 
             if now - lastTerrainUpdate > 0.4 then
                 lastTerrainUpdate = now
                 updateTerrainView(centerPos)
             end
         end
+
+        -- Позиции выбранных деталей обновляются каждый кадр
+        placeWorldParts(centerPos)
     end)
 
     -- === Helpers ===
@@ -3131,16 +3225,19 @@ function createRadar(config)
         if object.text then object.text.Visible = true end
     end
 
+    -- === RenderStep: сканер, цели и зона (WorldView сюда не относится) ===
     local renderName = "CustomRadarUpdate_" .. tostring({})
-    RunService:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value + 1, function()
+    RunService:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value + 1, function(dt)
         if not enabled then return end
 
-        -- Сканер виден только если включён Animated и выключен WorldView
+        -- Сканер: угол накапливается, виден только без WorldView
         local sweepShown = sweepEnabled and not worldViewEnabled
         sweepHolder.Visible = sweepShown
         if sweepShown then
-            sweepHolder.Rotation = (os.clock() * sweepSpeed) % 360
+            sweepAngle = (sweepAngle + sweepSpeed * (dt or (1 / 60))) % 360
+            sweepHolder.Rotation = sweepAngle
         end
+
         for id, object in pairs(targetObjects) do updateTarget(id, object) end
 
         -- Положение цели внутри радара (-1..1), 0 если цели нет
@@ -3179,14 +3276,16 @@ function createRadar(config)
             local root = getRoot(zoneTarget)
             local look = root and root.CFrame.LookVector
             local flat = look and Vector3.new(look.X, 0, look.Z)
+            -- Дальность в studs переводится в px по масштабу круга
+            local L = math.max(zoneRange, 0) * RADIUS_PX / Size
 
-            if flat and flat.Magnitude > 0.001 then
+            if flat and flat.Magnitude > 0.001 and L > 0 then
                 flat = flat.Unit
 
-                -- Угол направления взгляда цели в экранной системе (0 = вверх)
+                -- Направление взгляда цели в экранной системе (0 = вверх)
                 local a = math.atan2(flat.X, -flat.Z)
 
-                -- Вычитаем поворот камеры, чтобы треугольник был относительно экрана
+                -- Вычитаем поворот камеры, чтобы сектор был относительно экрана
                 local camLook = camera.CFrame.LookVector
                 local camFlat = Vector3.new(camLook.X, 0, camLook.Z)
                 if camFlat.Magnitude > 0.001 then
@@ -3195,27 +3294,29 @@ function createRadar(config)
                 end
                 a = a + math.rad(zoneRotation)
 
-                -- Единичные векторы краёв на экране (Y вниз):
-                -- край влево = направление a-45°, край вправо = a+45°
-                local function dirOf(t) return Vector2.new(math.sin(t), -math.cos(t)) end
-                local u = dirOf(a - math.rad(45))
-                local v = dirOf(a + math.rad(45))
+                local half = math.rad(math.clamp(zoneAngle, 1, 180)) * 0.5
+                local mid = dirOf(a)
+                local u = dirOf(a - half)   -- левый край
+                local v = dirOf(a + half)   -- правый край
 
-                local L = RADAR_SIZE * 2
-                local half = L * 0.5
+                -- Нормали краёв, смотрящие внутрь сектора (проверка по биссектрисе)
+                local pu = Vector2.new(-u.Y, u.X)
+                if pu:Dot(mid) < 0 then pu = -pu end
+                local pv = Vector2.new(-v.Y, v.X)
+                if pv:Dot(mid) < 0 then pv = -pv end
 
-                -- Квадрат-клин: угол в точке цели, центр = точка + (u+v)*L/2
-                local sq = (u + v) * half
-                wedge.Position = UDim2.new(apexX, sq.X, apexY, sq.Y)
-                wedge.Rotation = math.deg(math.atan2(u.Y, u.X))
+                local ax = zoneDir.X * RADIUS_PX
+                local ay = -zoneDir.Y * RADIUS_PX
+                fillSector(ax, ay, pu, pv, L)
 
-                -- Края: центр = точка + направление*L/2
-                local eu = u * half
-                edgeL.Position = UDim2.new(apexX, eu.X, apexY, eu.Y)
+                local eu = u * (L * 0.5)
+                edgeL.Position = UDim2.new(0.5, ax + eu.X, 0.5, ay + eu.Y)
+                edgeL.Size = UDim2.fromOffset(L, 2)
                 edgeL.Rotation = math.deg(math.atan2(u.Y, u.X))
 
-                local ev = v * half
-                edgeR.Position = UDim2.new(apexX, ev.X, apexY, ev.Y)
+                local ev = v * (L * 0.5)
+                edgeR.Position = UDim2.new(0.5, ax + ev.X, 0.5, ay + ev.Y)
+                edgeR.Size = UDim2.fromOffset(L, 2)
                 edgeR.Rotation = math.deg(math.atan2(v.Y, v.X))
 
                 showTriangle = true
@@ -3359,6 +3460,7 @@ function createRadar(config)
         v = pick(tbl, "Scale", "scale")
         if v ~= nil then Scale = tonumber(v) or Scale tween(scaleObject, tinfo, { Scale = Scale }) end
 
+        -- Size = диаметр, внутри радиус
         v = pick(tbl, "Size", "size")
         if v ~= nil then Size = math.max((tonumber(v) or Size * 2) * 0.5, 0.01) end
 
@@ -3372,7 +3474,7 @@ function createRadar(config)
         if v ~= nil then CenterOffset = v or Vector3.zero end
 
         v = pick(tbl, "Animated", "animated", "Sweep", "sweep")
-        if v ~= nil then sweepEnabled = v == true sweepHolder.Visible = sweepEnabled and not worldViewEnabled end
+        if v ~= nil then sweepEnabled = v == true end
 
         v = pick(tbl, "SweepSpeed", "sweepSpeed")
         if v ~= nil then sweepSpeed = tonumber(v) or sweepSpeed end
@@ -3382,10 +3484,7 @@ function createRadar(config)
             worldViewEnabled = v == true
             worldViewContainer.Visible = worldViewEnabled
             gridHolder.Visible = not worldViewEnabled
-            sweepHolder.Visible = sweepEnabled and not worldViewEnabled
-            if worldViewEnabled then
-                lastPartUpdate = 0
-            end
+            lastPartUpdate = 0
         end
 
         v = pick(tbl, "VisibleZone", "visibleZone")
@@ -3393,17 +3492,11 @@ function createRadar(config)
             if type(v) == "table" then
                 local en = pick(v, "enabled", "Enabled")
                 if en ~= nil then zoneEnabled = en == true end
-                local sh = pick(v, "shape", "Shape")
-                if sh ~= nil then zoneShape = tostring(sh):lower() end
-                local w = pick(v, "width", "Width")
-                if w ~= nil then zoneWidth = tonumber(w) or zoneWidth end
-                local rot = pick(v, "rotation", "Rotation")
-                if rot ~= nil then zoneRotation = tonumber(rot) or zoneRotation end
+                applyZoneShape(v)
                 local col = pick(v, "color", "Color")
                 if col ~= nil then zoneColor = col end
                 local tgt = pick(v, "target", "Target")
                 if tgt ~= nil then zoneTarget = tgt end
-
                 updateVisibleZone()
             elseif type(v) == "boolean" then
                 zoneEnabled = v
@@ -3463,7 +3556,7 @@ function createRadar(config)
             local t = pick(n, "transparency", "Transparency")
             if t ~= nil then radarCfg.transparency = t tween(radar, tinfo, { BackgroundTransparency = t }) end
             local sw = pick(n, "sweep", "Sweep")
-            if sw ~= nil then sweepEnabled = sw == true sweepHolder.Visible = sweepEnabled and not worldViewEnabled end
+            if sw ~= nil then sweepEnabled = sw == true end
         end
 
         n = pick(tbl, "Grid", "grid")
@@ -3539,6 +3632,7 @@ function createRadar(config)
         connections = {}
         for _, ui in pairs(worldUIObjects) do ui:Destroy() end
         worldUIObjects = {}
+        worldChosen = {}
         partCache = {}
         maskRows = {}
         gui:Destroy()
@@ -3546,6 +3640,7 @@ function createRadar(config)
 
     return api
 end
+
 
 --====================================================================
 --  Presets
