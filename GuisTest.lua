@@ -2217,7 +2217,8 @@ function createRadar(config)
     local Name         = pick(config, "Name", "name")         or "CustomRadar"
     local Title        = pick(config, "Title", "title")       or "Radar"
     local Position     = pick(config, "Position", "position") or UDim2.new(0.03, 0, 0.3, 0)
-    local Size         = math.max(tonumber(pick(config, "Size", "size")) or 100, 0.01)
+    -- Size — диаметр круга в studs. Дальше внутри модуля используется радиус Size/2.
+    local Size         = math.max((tonumber(pick(config, "Size", "size")) or 100) * 0.5, 0.01)
     local Scale        = tonumber(pick(config, "Scale", "scale")) or 1
     local Range        = math.max(tonumber(pick(config, "Range", "range")) or 100, 0)
     local Center       = pick(config, "Center", "center") or Players.LocalPlayer
@@ -2499,7 +2500,7 @@ function createRadar(config)
 
     local function refreshMask()
         for _, m in ipairs(maskRows) do
-            m.frame.BackgroundColor3 = maskColorAt(m.y)
+            m.grad.Color = ColorSequence.new(maskColorAt(m.yTop), maskColorAt(m.yBot))
         end
     end
 
@@ -2509,34 +2510,59 @@ function createRadar(config)
         end
     end
 
+    -- Одна полоска маски. Цвет задаётся градиентом по высоте, чтобы совпадать с фоном окна.
+    local function addMaskPiece(x0, y0, x1, y1)
+        local p = Instance.new("Frame")
+        p.Name = "Mask"
+        p.AnchorPoint = Vector2.new(0, 0)
+        p.Position = UDim2.new(0.5, x0, 0.5, y0)
+        p.Size = UDim2.fromOffset(x1 - x0, y1 - y0)
+        p.BackgroundColor3 = WHITE
+        p.BackgroundTransparency = 0
+        p.BorderSizePixel = 0
+        p.ZIndex = 1000
+        p.Parent = radarClip
+
+        local yTop = RADAR_TOP + RADIUS_PX + y0
+        local yBot = RADAR_TOP + RADIUS_PX + y1
+        local g = Instance.new("UIGradient")
+        g.Rotation = 90
+        g.Color = ColorSequence.new(maskColorAt(yTop), maskColorAt(yBot))
+        g.Parent = p
+
+        table.insert(maskRows, { frame = p, grad = g, yTop = yTop, yBot = yBot })
+    end
+
+    -- Маска круга собрана из трёх групп, каждая режет круг по своей оси,
+    -- чтобы не было ступенек: боковые полоски (строки по 1px), колпачки сверху
+    -- и снизу (столбцы по 1px) и четыре угла. Ширина или высота полоски берётся
+    -- по самой дальней от центра точке полоски, поэтому маска не заходит в круг.
     local function buildMask()
         local R = RADIUS_PX
-        local H = 2
-        local rows = math.floor(RADAR_SIZE / H)
-        for i = 0, rows - 1 do
-            local y0 = -R + i * H
-            local yc = y0 + H * 0.5
-            local w = math.sqrt(math.max(R * R - yc * yc, 0))
-            local gap = R - w
-            if gap > 0.25 then
-                local yAbs = RADAR_TOP + R + yc
-                -- Полоски заходят на 2px за квадрат и на 1px вниз: округление координат
-                -- Roblox не оставляет щелей. Лишнее обрезает radarClip.
-                for _, seg in ipairs({ { -R - 2, gap + 2 }, { w, gap + 2 } }) do
-                    local p = Instance.new("Frame")
-                    p.Name = "Mask"
-                    p.AnchorPoint = Vector2.new(0, 0)
-                    p.Position = UDim2.new(0.5, seg[1], 0.5, y0)
-                    p.Size = UDim2.fromOffset(seg[2], H + 1)
-                    p.BackgroundColor3 = maskColorAt(yAbs)
-                    p.BackgroundTransparency = 0
-                    p.BorderSizePixel = 0
-                    p.ZIndex = 1000
-                    p.Parent = radarClip
-                    table.insert(maskRows, { frame = p, y = yAbs })
-                end
-            end
+        local E = 2                          -- выход за квадрат, лишнее режет radarClip
+        local A = math.floor(R * 0.70710678) -- граница между боковыми и колпачковыми зонами
+
+        -- боковые полоски
+        for y = -A, A - 1 do
+            local maxAbs = math.max(math.abs(y), math.abs(y + 1))
+            local w = math.sqrt(math.max(R * R - maxAbs * maxAbs, 0))
+            addMaskPiece(-R - E, y, -w, y + 1)
+            addMaskPiece(w, y, R + E, y + 1)
         end
+
+        -- колпачки сверху и снизу
+        for x = -A, A - 1 do
+            local maxAbs = math.max(math.abs(x), math.abs(x + 1))
+            local h = math.sqrt(math.max(R * R - maxAbs * maxAbs, 0))
+            addMaskPiece(x, -R - E, x + 1, -h)
+            addMaskPiece(x, h, x + 1, R + E)
+        end
+
+        -- углы (целиком за пределами круга)
+        addMaskPiece(A, A, R + E, R + E)
+        addMaskPiece(-R - E, A, -A, R + E)
+        addMaskPiece(A, -R - E, R + E, -A)
+        addMaskPiece(-R - E, -R - E, -A, -A)
     end
     buildMask()
 
@@ -3109,7 +3135,10 @@ function createRadar(config)
     RunService:BindToRenderStep(renderName, Enum.RenderPriority.Camera.Value + 1, function()
         if not enabled then return end
 
-        if sweepEnabled and not worldViewEnabled then
+        -- Сканер виден только если включён Animated и выключен WorldView
+        local sweepShown = sweepEnabled and not worldViewEnabled
+        sweepHolder.Visible = sweepShown
+        if sweepShown then
             sweepHolder.Rotation = (os.clock() * sweepSpeed) % 360
         end
         for id, object in pairs(targetObjects) do updateTarget(id, object) end
@@ -3331,7 +3360,7 @@ function createRadar(config)
         if v ~= nil then Scale = tonumber(v) or Scale tween(scaleObject, tinfo, { Scale = Scale }) end
 
         v = pick(tbl, "Size", "size")
-        if v ~= nil then Size = math.max(tonumber(v) or Size, 0.01) end
+        if v ~= nil then Size = math.max((tonumber(v) or Size * 2) * 0.5, 0.01) end
 
         v = pick(tbl, "Range", "range")
         if v ~= nil then Range = math.max(tonumber(v) or Range, 0) end
