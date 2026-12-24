@@ -266,6 +266,34 @@ function createInfoGui(config)
 
     local autoSizeX, autoSizeY, anchorX, anchorY = parseSide(autoSizeSide)
 
+    -- CustomSize: ручка изменения размера в углу окна
+    local CORNERS = { ["bottom-right"] = true, ["bottom-left"] = true, ["top-right"] = true, ["top-left"] = true }
+    local function parseCorner(c)
+        c = tostring(c or ""):lower()
+        if CORNERS[c] then return c end
+        return "bottom-right"
+    end
+    local customSizeCfg = pick(config, "CustomSize", "customSize")
+    local customSize = { enabled = false, corner = "bottom-right" }
+    if type(customSizeCfg) == "boolean" then
+        customSize.enabled = customSizeCfg
+    elseif type(customSizeCfg) == "table" then
+        customSize.enabled = pick(customSizeCfg, "enabled", "Enabled") == true
+        customSize.corner = parseCorner(pick(customSizeCfg, "corner", "Corner"))
+    end
+    local function cornerFlags()
+        return string.find(customSize.corner, "right") ~= nil, string.find(customSize.corner, "bottom") ~= nil
+    end
+    -- Режим фиксированного размера: авторазмер и его якорь отключаются, размер задаёт пользователь
+    local function applyModeFlags()
+        local hx, hy, ax, ay = parseSide(autoSizeSide)
+        if customSize.enabled then
+            hx, hy, ax, ay = false, false, 0, 0
+        end
+        autoSizeX, autoSizeY, anchorX, anchorY = hx, hy, ax, ay
+    end
+    applyModeFlags()
+
     local savePosCfg = pick(config, "SavePos", "savePos") or {}
     local savePosEnabled = pick(savePosCfg, "enabled", "Enabled") == true
     local savePosId = pick(savePosCfg, "id", "Id", "ID")
@@ -288,6 +316,10 @@ function createInfoGui(config)
     local startCollapsed = pick(config, "Collapsed", "collapsed") == true
     if savedState and type(savedState.collapsed) == "boolean" then
         startCollapsed = savedState.collapsed
+    end
+
+    if customSize.enabled and savedState and type(savedState.w) == "number" and type(savedState.h) == "number" then
+        size = UDim2.fromOffset(savedState.w, savedState.h)
     end
 
     local headerHeight  = 32
@@ -528,6 +560,8 @@ function createInfoGui(config)
     local collapsed = startCollapsed
     local activeTween
     local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
+    local resizing, rsMouse, rsSize, rsPos, rsScale = false, nil, nil, nil, nil
+    local refreshGrip
 
     local function getScale() local s = uiScale.Scale return (s and s > 0) and s or 1 end
     local function getContentHeightLogical() return layout.AbsoluteContentSize.Y / getScale() end
@@ -565,6 +599,29 @@ function createInfoGui(config)
     local function isEdgeMode() return autoSizeWindowEdge end
 
     local function updateFrameSize(animate)
+        if customSize.enabled then
+            local targetWidth = size.X.Offset
+            local targetHeight = collapsed and headerHeight or size.Y.Offset
+            local contentH = getContentHeightLogical()
+            scrolling.ScrollingDirection = Enum.ScrollingDirection.Y
+            if Enum.AutomaticSize then
+                scrolling.AutomaticCanvasSize = Enum.AutomaticSize.Y
+            end
+            if collapsed then
+                scrolling.ScrollBarThickness = 0
+            else
+                scrolling.ScrollBarThickness = (contentH > (targetHeight - headerHeight) + 1) and 4 or 0
+            end
+            if activeTween then activeTween:Cancel() activeTween = nil end
+            local targetSize = UDim2.fromOffset(targetWidth, targetHeight)
+            if animate and not resizing then
+                activeTween = TweenService:Create(frame, tweenInfo, { Size = targetSize })
+                activeTween:Play()
+            else
+                frame.Size = targetSize
+            end
+            return
+        end
         local targetWidth = size.X.Offset
         local targetHeight = size.Y.Offset
 
@@ -1054,6 +1111,7 @@ function createInfoGui(config)
 
         if collapsed then setContentTransparency(1, not animate) end
         updateFrameSize(animate)
+        if refreshGrip then refreshGrip(animate) end
         if not collapsed then setContentTransparency(0, not animate) end
     end
 
@@ -1111,16 +1169,6 @@ function createInfoGui(config)
     end
 
     -- Записывает позицию (Position) и состояние свёрнутости окна
-    local function savePosition()
-        if not savePosEnabled or not savePosId then return end
-        local p = frame.Position
-        writeSaveEntry(savePosId, {
-            XScale = p.X.Scale, XOffset = p.X.Offset,
-            YScale = p.Y.Scale, YOffset = p.Y.Offset,
-            collapsed = collapsed,
-        })
-    end
-
     -- Сохраняем состояние при каждом сворачивании / разворачивании
     local oldSetCollapsed = setCollapsed
     setCollapsed = function(state, animate)
@@ -1128,9 +1176,111 @@ function createInfoGui(config)
         savePosition()
     end
 
+    -- Перевод якоря окна с сохранением видимого верхнего левого угла
+    local function setAnchorKeepTL(ax, ay)
+        local p = frame.Position
+        local old = frame.AnchorPoint
+        local w, h = frame.Size.X.Offset, frame.Size.Y.Offset
+        local tlX = p.X.Offset - old.X * w
+        local tlY = p.Y.Offset - old.Y * h
+        frame.AnchorPoint = Vector2.new(ax, ay)
+        frame.Position = UDim2.new(p.X.Scale, tlX + ax * w, p.Y.Scale, tlY + ay * h)
+    end
+
     local function isPointer(input)
         return input.UserInputType == Enum.UserInputType.MouseButton1
             or input.UserInputType == Enum.UserInputType.Touch
+    end
+
+    local function isMove(input)
+        return input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch
+    end
+
+    -- Тень. Размер SliceScale ограничен размером окна: углы 9-slice не должны
+    -- быть больше половины окна, иначе маленькое (свёрнутое) окно растягивает тень
+    local function refreshShadow()
+        local pad = math.max(tonumber(pick(shadowCfg, "size", "Size")) or 30, 1)
+        shadow.Size = UDim2.new(1, pad * 2, 1, pad * 2)
+        local minDim = math.min(frame.Size.X.Offset, frame.Size.Y.Offset) + pad * 2
+        shadow.SliceScale = math.clamp(math.min(pad / 24, minDim / 100), 0.05, 1.5)
+    end
+    refreshShadow()
+    connect(frame:GetPropertyChangedSignal("Size"), refreshShadow)
+
+    -- Ручка CustomSize: треугольник с прямым углом в углу окна, висит снаружи.
+    -- Контейнер с ClipsDescendants режет повёрнутый квадрат до треугольника.
+    local GRIP_GAP, GRIP_LEG = 3, 12
+    local grip = Instance.new("Frame")
+    grip.Name = "ResizeGrip"
+    grip.BackgroundTransparency = 1
+    grip.BorderSizePixel = 0
+    grip.ClipsDescendants = true
+    grip.Size = UDim2.fromOffset(GRIP_LEG, GRIP_LEG)
+    grip.ZIndex = 6
+    grip.Visible = false
+    grip.Parent = frame
+
+    local gripTri = Instance.new("Frame")
+    gripTri.Name = "Tri"
+    gripTri.AnchorPoint = Vector2.new(0.5, 0.5)
+    gripTri.Size = UDim2.fromOffset(GRIP_LEG * math.sqrt(2), GRIP_LEG * math.sqrt(2))
+    gripTri.Rotation = 45
+    gripTri.BackgroundColor3 = accentColor()
+    gripTri.BackgroundTransparency = 1
+    gripTri.BorderSizePixel = 0
+    gripTri.Active = true
+    gripTri.ZIndex = 6
+    gripTri.Parent = grip
+
+    local function applyGripLayout()
+        local right, bottom = cornerFlags()
+        local ax = right and 0 or 1
+        local ay = bottom and 0 or 1
+        grip.AnchorPoint = Vector2.new(ax, ay)
+        grip.Position = UDim2.new(
+            right and 1 or 0, right and GRIP_GAP or -GRIP_GAP,
+            bottom and 1 or 0, bottom and GRIP_GAP or -GRIP_GAP
+        )
+        gripTri.Position = UDim2.new(ax, 0, ay, 0)
+    end
+    applyGripLayout()
+
+    local gripToken = 0
+    refreshGrip = function(animate)
+        local show = customSize.enabled and not collapsed
+        gripToken = gripToken + 1
+        local my = gripToken
+        if show then
+            grip.Visible = true
+            tween(gripTri, quickInfo, { BackgroundTransparency = 0.1 }, not animate)
+        else
+            tween(gripTri, quickInfo, { BackgroundTransparency = 1 }, not animate)
+            if not animate then
+                grip.Visible = false
+            else
+                task.delay(0.2, function()
+                    if my == gripToken then grip.Visible = false end
+                end)
+            end
+        end
+    end
+    refreshGrip(false)
+
+    -- Записывает позицию (Position), состояние свёрнутости и размер (если CustomSize)
+    local function savePosition()
+        if not savePosEnabled or not savePosId then return end
+        local p = frame.Position
+        local entry = {
+            XScale = p.X.Scale, XOffset = p.X.Offset,
+            YScale = p.Y.Scale, YOffset = p.Y.Offset,
+            collapsed = collapsed,
+        }
+        if customSize.enabled then
+            entry.w = size.X.Offset
+            entry.h = size.Y.Offset
+        end
+        writeSaveEntry(savePosId, entry)
     end
 
     local function updateDrag(input)
@@ -1143,6 +1293,37 @@ function createInfoGui(config)
         if isEdgeMode() and not collapsed then updateFrameSize(false) end
     end
 
+    -- Изменение размера ручкой. Противоположный угол остаётся на месте.
+    -- Смещение на экране переводится в логические px делением на Scale.
+    local function updateResize(input)
+        if not resizing or not rsMouse then return end
+        local k = getScale()
+        local dx = (input.Position.X - rsMouse.X) / k
+        local dy = (input.Position.Y - rsMouse.Y) / k
+        local right, bottom = cornerFlags()
+        local minW = 120
+        local minH = headerHeight + 20
+
+        local w, h = rsSize.X, rsSize.Y
+        local px, py = rsPos.X, rsPos.Y
+        if right then
+            w = math.max(minW, rsSize.X + dx)
+        else
+            w = math.max(minW, rsSize.X - dx)
+            px = rsPos.X + (rsSize.X - w) * k
+        end
+        if bottom then
+            h = math.max(minH, rsSize.Y + dy)
+        else
+            h = math.max(minH, rsSize.Y - dy)
+            py = rsPos.Y + (rsSize.Y - h) * k
+        end
+
+        size = UDim2.fromOffset(w, h)
+        frame.Position = UDim2.new(rsScale.X, px, rsScale.Y, py)
+        updateFrameSize(false)
+    end
+
     -- Захват шапки: запоминаем старт и сохраняем позицию
     connect(header.InputBegan, function(input)
         if not isPointer(input) then return end
@@ -1152,19 +1333,37 @@ function createInfoGui(config)
         savePosition()
     end)
 
-    -- Движение ловим глобально, чтобы не терять его за пределами шапки
+    -- Захват ручки изменения размера (только при CustomSize и развёрнутом окне)
+    connect(gripTri.InputBegan, function(input)
+        if not isPointer(input) or not customSize.enabled or collapsed then return end
+        resizing = true
+        dragging = false
+        rsMouse = input.Position
+        rsSize = Vector2.new(size.X.Offset, size.Y.Offset)
+        rsPos = Vector2.new(frame.Position.X.Offset, frame.Position.Y.Offset)
+        rsScale = Vector2.new(frame.Position.X.Scale, frame.Position.Y.Scale)
+    end)
+
+    -- Движение ловим глобально, чтобы не терять его за пределами окна
     connect(UserInputService.InputChanged, function(input)
-        if not dragging then return end
-        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        if not isMove(input) then return end
+        if resizing then
+            updateResize(input)
+        elseif dragging then
             updateDrag(input)
         end
     end)
 
     -- Отпускание сохраняем глобально, даже если курсор ушёл из окна
     connect(UserInputService.InputEnded, function(input)
-        if not dragging or not isPointer(input) then return end
-        dragging = false
-        savePosition()
+        if not isPointer(input) then return end
+        if resizing then
+            resizing = false
+            savePosition()
+        elseif dragging then
+            dragging = false
+            savePosition()
+        end
     end)
 
     local hoverInfo = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
@@ -1260,6 +1459,27 @@ function createInfoGui(config)
             if savePosEnabled and savePosId then savePosition() end
         end
 
+        -- CustomSize на лету: enabled и corner
+        v = pick(tbl, "CustomSize", "customSize")
+        if v ~= nil then
+            local en, cn = customSize.enabled, customSize.corner
+            if type(v) == "boolean" then
+                en = v
+            elseif type(v) == "table" then
+                local e = pick(v, "enabled", "Enabled")
+                if e ~= nil then en = e == true end
+                local c = pick(v, "corner", "Corner")
+                if c ~= nil then cn = parseCorner(c) end
+            end
+            customSize.enabled = en
+            customSize.corner = cn
+            applyModeFlags()
+            setAnchorKeepTL(anchorX, anchorY)
+            applyGripLayout()
+            refreshGrip(true)
+            updateFrameSize(true)
+        end
+
         v = pick(tbl, "Title", "title")
         if v ~= nil then title = tostring(v) titleLabel.Text = title end
 
@@ -1314,7 +1534,7 @@ function createInfoGui(config)
         v = pick(tbl, "side", "Side")
         if v ~= nil then
             autoSizeSide = tostring(v):lower()
-            autoSizeX, autoSizeY, anchorX, anchorY = parseSide(autoSizeSide)
+            applyModeFlags()
 
             local pos = frame.Position
             local sizeX = frame.Size.X.Offset
@@ -1388,6 +1608,7 @@ function createInfoGui(config)
             local ac = accentColor()
             tween(accent, tweenInfo, { BackgroundColor3 = ac })
             tween(accentGlow, tweenInfo, { Color = ac })
+            gripTri.BackgroundColor3 = ac
             if not pick(scrollbarCfg, "color", "Color") then
                 tween(scrolling, tweenInfo, { ScrollBarImageColor3 = ac })
             end
@@ -1424,7 +1645,7 @@ function createInfoGui(config)
             local t = pick(n, "transparency", "Transparency")
             if t ~= nil then shadowCfg.transparency = t tween(shadow, tweenInfo, { ImageTransparency = t }) end
             local sz = pick(n, "size", "Size")
-            if sz then shadowCfg.size = sz Fx.setShadowSize(shadow, sz) end
+            if sz then shadowCfg.size = sz refreshShadow() end
         end
 
         n = pick(tbl, "LineToggle", "lineToggle")
