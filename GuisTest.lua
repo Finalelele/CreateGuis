@@ -170,6 +170,30 @@ local function writeSaveEntry(id, entry)
     return (pcall(writefile, SAVE_FILE, encoded))
 end
 
+-- Приводит картинку к виду rbxassetid://id.
+-- Число или строка из цифр -> rbxassetid://число. 0, nil и мусор -> nil (кнопка по умолчанию).
+local function normalizeAsset(v)
+    local s
+    if type(v) == "number" then
+        s = string.format("%.0f", v)
+    elseif type(v) == "string" then
+        s = (v:gsub("%s", ""))
+    else
+        return nil
+    end
+    if string.match(s, "^%d+$") then
+        if tonumber(s) == 0 then return nil end
+        return "rbxassetid://" .. s
+    end
+    local digits = string.match(s, "^rbxassetid://(%d+)$")
+    if digits then
+        if tonumber(digits) == 0 then return nil end
+        return s
+    end
+    if string.match(s, "^rbxasset://") or string.match(s, "^https?://") then return s end
+    return nil
+end
+
 function createInfoGui(config)
     config = config or {}
 
@@ -561,6 +585,7 @@ function createInfoGui(config)
     local activeTween
     local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
     local resizing, rsMouse, rsSize, rsPos, rsScale = false, nil, nil, nil, nil
+    local lastExpandedH = size.Y.Offset
     local refreshGrip
 
     local function getScale() local s = uiScale.Scale return (s and s > 0) and s or 1 end
@@ -680,6 +705,7 @@ function createInfoGui(config)
             scrolling.ScrollBarThickness = 0
         end
 
+        if not collapsed then lastExpandedH = targetHeight end
         if activeTween then activeTween:Cancel() activeTween = nil end
         local targetSize = UDim2.fromOffset(targetWidth, targetHeight)
 
@@ -813,9 +839,11 @@ function createInfoGui(config)
                 end)
             end
 
-            if t.image then
+            local img = nil
+            if active then img = t.imageOn else img = t.imageOff end
+            if img then
                 ui.knob.BackgroundTransparency = 1
-                ui.knob.Image = t.image
+                ui.knob.Image = img
                 ui.knob.ImageColor3 = WHITE
             else
                 ui.knob.BackgroundTransparency = 0
@@ -831,6 +859,18 @@ function createInfoGui(config)
             ui.glow.Visible = false
             ui.text.Position = UDim2.new(0, 0, 0, 0)
             ui.text.Size = autoSizeX and UDim2.new(0, 0, 0, 0) or UDim2.new(1, 0, 0, 0)
+        end
+    end
+
+    -- Сливает поля тоггла в строку; imageOn / imageOff нормализуются (мусор -> кнопка по умолчанию)
+    local function mergeToggle(saved, src)
+        if saved.toggle == nil then saved.toggle = { value = false, side = "right" } end
+        for k, v in pairs(src) do
+            if k == "imageOn" or k == "imageOff" then
+                saved.toggle[k] = normalizeAsset(v)
+            else
+                saved.toggle[k] = v
+            end
         end
     end
 
@@ -1014,10 +1054,7 @@ function createInfoGui(config)
         if data.order ~= nil then saved.order = data.order == false and nil or data.order end
         if type(data.text) == "table" and data.text.font ~= nil then saved.text.font = data.text.font end
 
-        if data.toggle ~= nil then
-            if saved.toggle == nil then saved.toggle = { value = false, side = "right" } end
-            for k, v in pairs(data.toggle) do saved.toggle[k] = v end
-        end
+        if data.toggle ~= nil then mergeToggle(saved, data.toggle) end
 
         renderLine(id, isNew)
 
@@ -1055,10 +1092,7 @@ function createInfoGui(config)
             if patch.order ~= nil then saved.order = patch.order == false and nil or patch.order end
             if type(patch.text) == "table" and patch.text.font ~= nil then saved.text.font = patch.text.font end
 
-            if patch.toggle ~= nil then
-                if saved.toggle == nil then saved.toggle = { value = false, side = "right" } end
-                for k, v in pairs(patch.toggle) do saved.toggle[k] = v end
-            end
+            if patch.toggle ~= nil then mergeToggle(saved, patch.toggle) end
             renderLine(id)
         end
     end
@@ -1169,6 +1203,7 @@ function createInfoGui(config)
     end
 
     -- Записывает позицию (Position) и состояние свёрнутости окна
+    local savePosition
     -- Сохраняем состояние при каждом сворачивании / разворачивании
     local oldSetCollapsed = setCollapsed
     setCollapsed = function(state, animate)
@@ -1208,41 +1243,92 @@ function createInfoGui(config)
     refreshShadow()
     connect(frame:GetPropertyChangedSignal("Size"), refreshShadow)
 
-    -- Ручка CustomSize: треугольник с прямым углом в углу окна, висит снаружи.
-    -- Контейнер с ClipsDescendants режет повёрнутый квадрат до треугольника.
-    local GRIP_GAP, GRIP_LEG = 3, 12
+    -- Окно, растущее влево или вверх, не уходит за край экрана: при росте оно сдвигается
+    -- обратно на экран (сдвигается Position, размер не меняется)
+    local function keepOnScreen()
+        if dragging or resizing or customSize.enabled then return end
+        if anchorX ~= 1 and anchorY ~= 1 then return end
+        local sw, sh = screen.AbsoluteSize.X, screen.AbsoluteSize.Y
+        if sw <= 0 or sh <= 0 then return end
+        local k = getScale()
+        local w = frame.Size.X.Offset * k
+        local h = frame.Size.Y.Offset * k
+        local p = frame.Position
+        local left = p.X.Scale * sw + p.X.Offset - anchorX * w
+        local top = p.Y.Scale * sh + p.Y.Offset - anchorY * h
+        local dx, dy = 0, 0
+        if left < 0 then
+            dx = -left
+        elseif left + w > sw then
+            dx = sw - (left + w)
+        end
+        if top < 0 then
+            dy = -top
+        elseif top + h > sh then
+            dy = sh - (top + h)
+        end
+        if dx ~= 0 or dy ~= 0 then
+            frame.Position = UDim2.new(p.X.Scale, p.X.Offset + dx, p.Y.Scale, p.Y.Offset + dy)
+        end
+    end
+    connect(frame:GetPropertyChangedSignal("Size"), keepOnScreen)
+    connect(screen:GetPropertyChangedSignal("AbsoluteSize"), keepOnScreen)
+    task.defer(keepOnScreen)
+
+    -- Ручка CustomSize: дуга вокруг угла окна, висит снаружи.
+    -- Состоит из коротких скруглённых отрезков; каждый отрезок ловит нажатие.
+    local GRIP_RADIUS, GRIP_THICK, GRIP_GAP = 24, 8, 4
+    local GRIP_A0, GRIP_A1, GRIP_STEPS = -60, 140, 20  -- для нижнего правого угла: -60 вверх-вправо, 140 вниз-влево
     local grip = Instance.new("Frame")
     grip.Name = "ResizeGrip"
     grip.BackgroundTransparency = 1
     grip.BorderSizePixel = 0
-    grip.ClipsDescendants = true
-    grip.Size = UDim2.fromOffset(GRIP_LEG, GRIP_LEG)
+    grip.Size = UDim2.fromOffset(0, 0)
     grip.ZIndex = 6
     grip.Visible = false
     grip.Parent = frame
 
-    local gripTri = Instance.new("Frame")
-    gripTri.Name = "Tri"
-    gripTri.AnchorPoint = Vector2.new(0.5, 0.5)
-    gripTri.Size = UDim2.fromOffset(GRIP_LEG * math.sqrt(2), GRIP_LEG * math.sqrt(2))
-    gripTri.Rotation = 45
-    gripTri.BackgroundColor3 = accentColor()
-    gripTri.BackgroundTransparency = 1
-    gripTri.BorderSizePixel = 0
-    gripTri.Active = true
-    gripTri.ZIndex = 6
-    gripTri.Parent = grip
+    local gripSegs = {}
+    for i = 1, GRIP_STEPS do
+        local seg = Instance.new("Frame")
+        seg.Name = "Seg" .. i
+        seg.AnchorPoint = Vector2.new(0.5, 0.5)
+        seg.BackgroundColor3 = accentColor()
+        seg.BackgroundTransparency = 1
+        seg.BorderSizePixel = 0
+        seg.Active = true
+        seg.ZIndex = 6
+        seg.Parent = grip
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(1, 0)
+        c.Parent = seg
+        gripSegs[i] = seg
+    end
+
+    -- Точка дуги относительно угла окна; для других углов дуга отражается
+    local function gripPoint(deg)
+        local right, bottom = cornerFlags()
+        local sx = right and 1 or -1
+        local sy = bottom and 1 or -1
+        local r = math.rad(deg)
+        return Vector2.new(sx * math.cos(r) * GRIP_RADIUS, sy * math.sin(r) * GRIP_RADIUS)
+    end
 
     local function applyGripLayout()
         local right, bottom = cornerFlags()
-        local ax = right and 0 or 1
-        local ay = bottom and 0 or 1
-        grip.AnchorPoint = Vector2.new(ax, ay)
-        grip.Position = UDim2.new(
-            right and 1 or 0, right and GRIP_GAP or -GRIP_GAP,
-            bottom and 1 or 0, bottom and GRIP_GAP or -GRIP_GAP
-        )
-        gripTri.Position = UDim2.new(ax, 0, ay, 0)
+        local sx = right and 1 or -1
+        local sy = bottom and 1 or -1
+        grip.Position = UDim2.new(right and 1 or 0, sx * GRIP_GAP, bottom and 1 or 0, sy * GRIP_GAP)
+        local step = (GRIP_A1 - GRIP_A0) / GRIP_STEPS
+        for i, seg in ipairs(gripSegs) do
+            local p0 = gripPoint(GRIP_A0 + (i - 1) * step)
+            local p1 = gripPoint(GRIP_A0 + i * step)
+            local mid = (p0 + p1) * 0.5
+            local d = p1 - p0
+            seg.Position = UDim2.new(0, mid.X, 0, mid.Y)
+            seg.Size = UDim2.fromOffset(d.Magnitude + 1, GRIP_THICK)
+            seg.Rotation = math.deg(math.atan2(d.Y, d.X))
+        end
     end
     applyGripLayout()
 
@@ -1251,11 +1337,11 @@ function createInfoGui(config)
         local show = customSize.enabled and not collapsed
         gripToken = gripToken + 1
         local my = gripToken
-        if show then
-            grip.Visible = true
-            tween(gripTri, quickInfo, { BackgroundTransparency = 0.1 }, not animate)
-        else
-            tween(gripTri, quickInfo, { BackgroundTransparency = 1 }, not animate)
+        if show then grip.Visible = true end
+        for _, seg in ipairs(gripSegs) do
+            tween(seg, quickInfo, { BackgroundTransparency = show and 0.1 or 1 }, not animate)
+        end
+        if not show then
             if not animate then
                 grip.Visible = false
             else
@@ -1268,7 +1354,7 @@ function createInfoGui(config)
     refreshGrip(false)
 
     -- Записывает позицию (Position), состояние свёрнутости и размер (если CustomSize)
-    local function savePosition()
+    savePosition = function()
         if not savePosEnabled or not savePosId then return end
         local p = frame.Position
         local entry = {
@@ -1334,7 +1420,7 @@ function createInfoGui(config)
     end)
 
     -- Захват ручки изменения размера (только при CustomSize и развёрнутом окне)
-    connect(gripTri.InputBegan, function(input)
+    local function startGripResize(input)
         if not isPointer(input) or not customSize.enabled or collapsed then return end
         resizing = true
         dragging = false
@@ -1342,7 +1428,10 @@ function createInfoGui(config)
         rsSize = Vector2.new(size.X.Offset, size.Y.Offset)
         rsPos = Vector2.new(frame.Position.X.Offset, frame.Position.Y.Offset)
         rsScale = Vector2.new(frame.Position.X.Scale, frame.Position.Y.Scale)
-    end)
+    end
+    for _, seg in ipairs(gripSegs) do
+        connect(seg.InputBegan, startGripResize)
+    end
 
     -- Движение ловим глобально, чтобы не терять его за пределами окна
     connect(UserInputService.InputChanged, function(input)
@@ -1409,21 +1498,23 @@ function createInfoGui(config)
 
     function api:SetLine(lines) setText(lines) end
 
-    function api:RemoveLine(id)
+    local function removeLineById(id)
         local ui = labels[id]
         if ui then
             ui.frame:Destroy()
             labels[id] = nil
             lineData[id] = nil
-            updateOrder()
-            updateFrameSize(true)
-            task.defer(function() if not collapsed then updateFrameSize(true) end end)
         end
     end
 
-    function api:Clear()
-        for _, ui in pairs(labels) do ui.frame:Destroy() end
-        labels, lineData = {}, {}
+    -- RemoveLine("id1", "id2", ...) удаляет указанные строки, RemoveLine() удаляет все
+    function api:RemoveLine(...)
+        local ids = { ... }
+        if #ids == 0 then
+            ids = {}
+            for id in pairs(labels) do table.insert(ids, id) end
+        end
+        for _, id in ipairs(ids) do removeLineById(id) end
         updateOrder()
         updateFrameSize(true)
         task.defer(function() if not collapsed then updateFrameSize(true) end end)
@@ -1433,10 +1524,25 @@ function createInfoGui(config)
     function api:Collapse(state) setCollapsed(state, true) end
     function api:Toggle() setCollapsed(not collapsed, true) end
     function api:IsCollapsed() return collapsed end
+    -- Возвращает список строк в порядке отображения. Каждая строка это копия:
+    -- {id = ..., text = {text = ..., color = ...}, order = ..., toggle = ...}
+    -- Чтобы изменить строку, используйте SetLine, чтобы удалить - RemoveLine.
     function api:GetLines()
+        local ordered = {}
+        for id, ui in pairs(labels) do
+            table.insert(ordered, { id = id, order = ui.frame.LayoutOrder })
+        end
+        table.sort(ordered, function(a, b) return a.order < b.order end)
         local list = {}
-        for id, _ in pairs(lineData) do table.insert(list, id) end
-        table.sort(list)
+        for _, item in ipairs(ordered) do
+            local data = lineData[item.id]
+            table.insert(list, {
+                id = item.id,
+                text = Fx.copy(data.text),
+                order = data.order,
+                toggle = data.toggle and Fx.copy(data.toggle) or nil,
+            })
+        end
         return list
     end
 
@@ -1470,6 +1576,11 @@ function createInfoGui(config)
                 if e ~= nil then en = e == true end
                 local c = pick(v, "corner", "Corner")
                 if c ~= nil then cn = parseCorner(c) end
+            end
+            if en and not customSize.enabled then
+                -- берём текущий размер окна, а не Size из создания (иначе окно "прыгает")
+                local h = collapsed and lastExpandedH or frame.Size.Y.Offset
+                size = UDim2.fromOffset(frame.Size.X.Offset, h)
             end
             customSize.enabled = en
             customSize.corner = cn
@@ -1608,7 +1719,7 @@ function createInfoGui(config)
             local ac = accentColor()
             tween(accent, tweenInfo, { BackgroundColor3 = ac })
             tween(accentGlow, tweenInfo, { Color = ac })
-            gripTri.BackgroundColor3 = ac
+            for _, seg in ipairs(gripSegs) do seg.BackgroundColor3 = ac end
             if not pick(scrollbarCfg, "color", "Color") then
                 tween(scrolling, tweenInfo, { ScrollBarImageColor3 = ac })
             end
@@ -2174,22 +2285,25 @@ function createInfoText(config)
 
     function api:SetLine(lines) setText(lines) end
 
-    function api:RemoveLine(id)
+    local function removeTextLineById(id)
         pendingData[id] = nil
         local label = labels[id]
         if label then
             label:Destroy()
             labels[id] = nil
             lineData[id] = nil
-            updateOrder()
-            updateSize(true)
         end
     end
 
-    function api:Clear()
-        for _, label in pairs(labels) do label:Destroy() end
-        labels, lineData = {}, {}
-        pendingOrder, pendingData = {}, {}
+    -- RemoveLine("id1", "id2", ...) удаляет указанные строки, RemoveLine() удаляет все
+    function api:RemoveLine(...)
+        local ids = { ... }
+        if #ids == 0 then
+            ids = {}
+            for id in pairs(labels) do table.insert(ids, id) end
+            pendingOrder, pendingData = {}, {}
+        end
+        for _, id in ipairs(ids) do removeTextLineById(id) end
         updateOrder()
         updateSize(true)
     end
