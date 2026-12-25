@@ -9,12 +9,13 @@ Version with testing updates
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Finalelele/CreateGuis/refs/heads/main/Guis.lua?t="..tick()))()
 ```
 
-Customizable, animated windows for Roblox: **Info Gui** (draggable window with lines and toggles), **Info Text Gui** (billboard text above an object) and **Radar**.
+Customizable, animated windows for Roblox: **Info Gui** (draggable window with lines and toggles, optional resize grip, position and size memory), **Info Text Gui** (billboard text above an object) and **Radar** (top-down radar with targets, visible zone and world view).
 
 > **Notes**
 > - Every key accepts both `PascalCase` and `camelCase` (`Title` / `title`, `AutoSize` / `autoSize`, `enabled` / `Enabled`).
 > - Parameters shown as `a|b|c` mean you have to pick one of the listed values.
-> - `SavePos` uses executor file functions (`isfile`, `readfile`, `writefile`).
+> - Windows are shown and hidden with `SetParameter({Visible = true|false})`. There is no `:Visible()` method.
+> - `SavePos` and `:SetParameter({SavePos = ...})` use executor file functions (`isfile`, `readfile`, `writefile`, `delfile`). The data is stored in `FinaleleleGuiPositions.json`.
 
 ## Loading
 
@@ -39,7 +40,7 @@ local InfoGui = Guis.createInfoGui({
 	Size = {x = 200, y = 500},
 	Scale = 1,
 	AutoSize = {enabled = true},
-	SavePos = {enabled = false, id = "InfoGui"},
+	SavePos = {enabled = true, id = "InfoGui"},
 	Position = UDim2.new(0.05, 0, 0.15, 0),
 	Lines = {
 		{id = "example", text = {text = "example text"}},
@@ -50,38 +51,66 @@ local InfoGui = Guis.createInfoGui({
 ### Parameters
 
 ```lua
-Name         = string                       (window core name), default: "CustomWindow"
+Name         = string                       (window core name, used by Reload), default: "CustomWindow"
 Title        = string                       (text in the title bar), default: "Window"
-Reload       = true|false                   (if true, this window is destroyed and replaced when a window
-                                             with the same Name is created again), default: true
+Reload       = true|false                   (if true, a window with the same Name that already exists is destroyed
+                                             when a new one is created), default: true
+Visible      = true|false                   (show the window on creation; use SetParameter to change later), default: true
 Size         = UDim2.new(...) or {x = number, y = number}
-                                            (window size in pixels: x = width, y = max height;
-                                             with AutoSize the window grows with content up to y),
+                                            (window size in pixels, x = width):
+                                             - with AutoSize: y is the MAX height, the window grows with its content
+                                             - with CustomSize enabled: the actual window size, changed by the grip
                                             default: {x = 200, y = 500}
 Scale        = number                       (UI scale of the whole window), default: 1
 Position     = UDim2.new(...) or {x = number, y = number}
                                             (window position; {x, y} are pixel offsets),
                                             default: UDim2.new(0.05, 0, 0.15, 0)
 TextSize     = number                       (lines text size, title is TextSize + 2), default: 14
-TweenTime    = number                       (seconds, window resize animation), default: 0.22
-Collapsed    = true|false                   (start collapsed), default: false
+TweenTime    = number                       (seconds, window resize and fade animations), default: 0.22
+Collapsed    = true|false                   (start collapsed; a saved collapsed state overrides it), default: false
 
 AutoSize = {
 	enabled            = true|false         (window fits its content), default: true
-	side               = "down"|"up"|"left"|"right"
-	                                        (direction the window grows to), default: "down"
+	side               = see the list below (direction the window grows to), default: "down"
 	WindowEdge         = true|false         (limit growth by the screen edge), default: false
 	WindowEdgeWithSize = true|false         (with WindowEdge: also never exceed Size), default: false
 }
 
+CustomSize = true|false  or  {              (manual resize with a grip, see "Resize grip (CustomSize)")
+	enabled = true|false                    (turn the grip on), default: false
+	corner  = "bottom-right"|"bottom-left"|"top-right"|"top-left"
+	                                        (corner where the grip hangs outside the window), default: "bottom-right"
+}
+
 SavePos = {
-	enabled = true|false                    (load/save window position and collapsed state), default: false
+	enabled = true|false                    (remember and restore the window state), default: false
 	id      = string                        (unique id of the saved entry, required for saving)
 }
 
 Lines        = { line, line, ... }          (see "Line parameters" below)
 CustomWindow = { ... }                      (colors / style, see "CustomWindow styling and presets")
 ```
+
+### AutoSize sides
+
+`side` is one of these values, or two directions joined by `-` in any order (`right-down` and `down-right` are the same):
+
+```lua
+"down"  "up"  "left"  "right"
+"down-left"  "down-right"  "up-left"  "up-right"
+```
+
+A pair of opposite directions (`left-right`, `up-down`) is not valid: the window falls back to vertical auto size.
+
+### Resize grip (CustomSize)
+
+With `CustomSize.enabled = true` a small right triangle hangs outside the window corner you choose. Drag it to resize the window. The opposite corner stays where it is.
+
+- AutoSize and WindowEdge stop working while CustomSize is on, so the size you set is kept.
+- The window's anchor is set to the top-left corner. Position values are top-left offsets.
+- The grip is hidden while the window is collapsed. Resizing is not possible while collapsed.
+- The grip uses the `Accent` color from `CustomWindow`.
+- The size is saved with `SavePos` (when CustomSize is on) and restored on the next creation.
 
 ### Line parameters
 
@@ -122,6 +151,42 @@ Minimal line with a toggle:
 
 ## How to change info gui
 
+### Window parameters
+
+Every window change goes through `:SetParameter`. Several keys can be changed in one call.
+
+```lua
+InfoGui:SetParameter({Visible = true|false})            -- show / hide the window (animated)
+InfoGui:SetParameter({Collapsed = true|false})          -- collapse / expand (animated)
+InfoGui:SetParameter({Title = "example"})               -- title text
+InfoGui:SetParameter({Size = {x = 250, y = 400}})       -- size (UDim2 or {x, y}); with CustomSize it sets the real size
+InfoGui:SetParameter({Scale = 1.2})                     -- scale (animated)
+InfoGui:SetParameter({Position = UDim2.new(0.5, 0, 0.5, 0)}) -- position (UDim2 or {x, y})
+InfoGui:SetParameter({TextSize = 16})                   -- text size
+InfoGui:SetParameter({TweenTime = 0.3})                 -- animation time
+InfoGui:SetParameter({Title = "example", Scale = 1.1})  -- several keys at once
+```
+
+### CustomSize on the fly
+
+```lua
+InfoGui:SetParameter({CustomSize = {enabled = true, corner = "top-left"}}) -- turn on, choose corner
+InfoGui:SetParameter({CustomSize = {enabled = false}})                    -- turn off, AutoSize works again
+InfoGui:SetParameter({CustomSize = {corner = "bottom-left"}})             -- change corner only
+InfoGui:SetParameter({CustomSize = true})                                 -- shorthand: enabled, corner kept
+InfoGui:SetParameter({CustomSize = false})
+```
+
+Turning the grip on keeps the window where it is (top-left corner stays in place). Turning it off returns the anchor from `AutoSize.side`.
+
+### SavePos on the fly
+
+```lua
+InfoGui:SetParameter({SavePos = {enabled = true, id = "InfoGui"}})  -- start saving; the window writes its CURRENT state, it does NOT load an old one
+InfoGui:SetParameter({SavePos = {enabled = false}})                  -- stop saving, the file is not changed
+InfoGui:SetParameter({SavePos = {id = "other_id"}})                  -- save to a new entry from now on; the old entry stays in the file
+```
+
 ### Lines
 
 ```lua
@@ -135,45 +200,30 @@ InfoGui:SetLine({id = "example toggle", toggle = {value = true}})        -- chan
 ```
 
 ```lua
-:SetLine(lines)        -- create / update one line, a list of lines, or all lines (see above)
-:RemoveLine("example") -- remove a line by id
-:Clear()               -- remove all lines
-:GetLines()            -- returns a sorted table with all line ids
+InfoGui:RemoveLine("example")  -- remove a line by id
+InfoGui:Clear()                -- remove all lines
+InfoGui:GetLines()             -- returns a sorted table with all line ids
 ```
 
-### Window parameters
+### AutoSize
 
 ```lua
-:SetParameter({Title = "example"})          -- change title text
-:SetParameter({Size = {x = 250, y = 400}})  -- change size (UDim2 or {x, y})
-:SetParameter({Scale = 1.2})                -- change scale (animated)
-:SetParameter({Position = UDim2.new(0.5, 0, 0.5, 0)}) -- change position (UDim2 or {x, y})
-:SetParameter({TextSize = 16})              -- change text size
-:SetParameter({Collapsed = true})           -- collapse|expand (true|false)
-:SetParameter({TweenTime = 0.3})            -- change resize animation time
-```
-
-Several parameters can be changed in one call: `:SetParameter({Title = "example", Scale = 1.1})`.
-
-### Auto size
-
-```lua
-:SetAutoSize({enabled = true|false})
-:SetAutoSize({side = "down"|"up"|"left"|"right"})
-:SetAutoSize({WindowEdge = true|false})
-:SetAutoSize({WindowEdgeWithSize = true|false})
+InfoGui:SetAutoSize({enabled = true|false})
+InfoGui:SetAutoSize({side = "down"|"up"|"left"|"right"|"down-left"|"down-right"|"up-left"|"up-right"})
+InfoGui:SetAutoSize({WindowEdge = true|false})
+InfoGui:SetAutoSize({WindowEdgeWithSize = true|false})
 ```
 
 ### Other functions
 
 ```lua
-:Visible(true|false)       -- show / hide the window (animated)
-:Collapse(true|false)      -- collapse / expand the window
-:Toggle()                  -- switch between collapsed and expanded
-:IsCollapsed()             -- returns true|false
-:SetCustomWindow({...})    -- change style on the fly (smooth color transitions), see CustomWindow section
-:ApplyPreset(Guis.Presets.Red) -- same as :SetCustomWindow
-:Remove()                  -- destroy the window
+InfoGui:IsVisible()        -- returns true|false
+InfoGui:Collapse(true|false)  -- collapse / expand (same as SetParameter({Collapsed = ...}))
+InfoGui:Toggle()           -- switch between collapsed and expanded
+InfoGui:IsCollapsed()      -- returns true|false
+InfoGui:SetCustomWindow({...})    -- change style on the fly (smooth color transitions), see CustomWindow section
+InfoGui:ApplyPreset(Guis.Presets.Red) -- same as :SetCustomWindow
+InfoGui:Remove()           -- destroy the window
 ```
 
 ---
@@ -192,6 +242,7 @@ local InfoText = Guis.createInfoText({
 	Center = workspace.ExamplePart,
 	Offset = Vector3.new(0, 3, 0),
 	TextSize = 20,
+	Visible = true,
 	ShowWindow = false,
 	Width = {auto = true, size = 300},
 	ConstantSize = {enabled = false},
@@ -211,9 +262,10 @@ Center       = Model|BasePart|Attachment    (object the text is attached to).
 Offset       = Vector3                      (studs offset from Center), default: Vector3.new(0, 3, 0)
 TextSize     = number                       (text size), default: 20
 OutlineColor = Color3                       (default outline color of all lines), default: white
-OutlineSize  = number                       (default outline thickness of all lines), default: none
+OutlineSize  = number|false                 (default outline thickness of all lines), default: none
 ZIndex       = number                       (render order), default: 1
 TweenTime    = number                       (seconds, resize animation), default: 0.22
+Visible      = true|false                   (show the text on creation), default: true
 ShowWindow   = true|false                   (draw the background window behind the text), default: false
 
 Width = {
@@ -223,15 +275,16 @@ Width = {
 
 ConstantSize = true|false  or  {            (text scales with distance, so it stays readable far away)
 	enabled  = true|false                   default: false
-	MinScale = number                       (scale at max distance), default: 0.1
-	MaxScale = number                       (scale when close), default: 1.5
-	studs    = number                       (shrink speed: MinScale is reached at studs * 20 distance;
-	                                         bigger value = slower shrinking), default: 5
+	minScale = number                       (scale at max distance), default: 0.1
+	maxScale = number                       (scale when close), default: 1.5
+	studs    = number                       (how fast the scale shrinks with distance; bigger = slower), default: 5
 }
 
 Lines        = { line, line, ... }          (see below)
 CustomWindow = { ... }                      (see "CustomWindow styling and presets")
 ```
+
+> `minScale` and `maxScale` are read in camelCase, so write `maxScale` (not `MaxScale`) in the `ConstantSize` table.
 
 ### Line parameters
 
@@ -260,40 +313,47 @@ Lines = {
 
 ## How to change info text gui
 
+### Parameters
+
+Every change goes through `:SetParameter`.
+
+```lua
+InfoText:SetParameter({Visible = true|false})             -- show / hide the whole text
+InfoText:SetParameter({Center = workspace.ExamplePart})   -- attach to another object (Model, BasePart or Attachment)
+InfoText:SetParameter({Offset = Vector3.new(0, 4, 0)})    -- offset in studs
+InfoText:SetParameter({TextSize = 18})                    -- text size
+InfoText:SetParameter({ZIndex = 2})                       -- render order
+InfoText:SetParameter({TweenTime = 0.3})                  -- resize animation time
+InfoText:SetParameter({ShowWindow = true})                -- show / hide the background window (animated)
+InfoText:SetParameter({Width = {auto = false, size = 250}}) -- width mode / fixed width
+InfoText:SetParameter({ConstantSize = {enabled = true, minScale = 0.2, maxScale = 1.5, studs = 5}})
+InfoText:SetParameter({ConstantSize = true|false})        -- shorthand: turn ConstantSize on or off
+InfoText:SetParameter({OutlineColor = Color3.fromRGB(0, 0, 0)}) -- default outline color
+InfoText:SetParameter({OutlineSize = 1})                  -- default outline thickness
+```
+
 ### Lines
 
 ```lua
-:SetLine({id = "example", text = {text = "new text"}})   -- create / update one line
-:SetLine({ {id = "example 1", text = "example text 1"}, {id = "example 2", text = "example text 2"} }) -- several lines
-:SetLine({color = Color3.fromRGB(255, 255, 255)})        -- no id: applies the fields to ALL existing lines
-:RemoveLine("example")                                   -- remove a line by id
-:Clear()                                                 -- remove all lines
-```
-
-### Parameters
-
-```lua
-:SetParameter({Center = workspace.ExamplePart})           -- attach to another object
-:SetParameter({Offset = Vector3.new(0, 4, 0)})            -- change offset
-:SetParameter({Width = {auto = false, size = 250}})       -- change width mode / fixed width
-:SetParameter({TextSize = 18})                            -- change text size
-:SetParameter({ShowWindow = true})                        -- show|hide the background window
-:SetParameter({ZIndex = 2})                               -- change render order
-:SetParameter({ConstantSize = {enabled = true, MinScale = 0.2, MaxScale = 1.5, studs = 5}}) -- or ConstantSize = true|false
-:SetParameter({OutlineColor = Color3.fromRGB(0, 0, 0)})   -- change default outline color
-:SetParameter({OutlineSize = 1})                          -- change default outline thickness
-:SetParameter({TweenTime = 0.3})                          -- change resize animation time
+InfoText:SetLine({id = "example", text = {text = "new text"}})   -- create / update one line
+InfoText:SetLine({
+	{id = "example 1", text = {text = "example text 1"}},
+	{id = "example 2", text = {text = "example text 2"}},
+})                                                              -- several lines at once
+InfoText:SetLine({color = Color3.fromRGB(255, 255, 255)})        -- no id: applies the fields to ALL existing lines
+InfoText:RemoveLine("example")                                   -- remove a line by id
+InfoText:Clear()                                                 -- remove all lines
 ```
 
 ### Other functions
 
 ```lua
-:Visible(true|false)       -- show / hide the whole text
-:ShowWindow(true|false)    -- show / hide the background window (animated)
-:IsWindowShown()           -- returns true|false
-:SetCustomWindow({...})    -- change style on the fly, see CustomWindow section
-:ApplyPreset(Guis.Presets.Green) -- same as :SetCustomWindow
-:Remove()                  -- destroy the billboard
+InfoText:IsVisible()             -- returns true|false
+InfoText:ShowWindow(true|false)  -- same as SetParameter({ShowWindow = ...})
+InfoText:IsWindowShown()         -- returns true|false
+InfoText:SetCustomWindow({...})  -- change style on the fly, see CustomWindow section
+InfoText:ApplyPreset(Guis.Presets.Green) -- same as :SetCustomWindow
+InfoText:Remove()                -- destroy the billboard
 ```
 
 ---
@@ -313,6 +373,9 @@ local Radar = Guis.createRadar({
 	Size = 100,
 	Range = 100,
 	Center = game.Players.LocalPlayer,
+	Visible = true,
+	WorldView = false,
+	VisibleZone = {enabled = true, shape = "circle", width = 100, color = Color3.fromRGB(70, 140, 255)},
 	Targets = {
 		{id = "example", target = workspace.ExamplePart, text = "example text"},
 	}
@@ -324,22 +387,38 @@ local Radar = Guis.createRadar({
 ```lua
 Name         = string                       (window core name), default: "CustomRadar"
 Title        = string                       (text in the title bar), default: "Radar"
+Visible      = true|false                   (show the radar on creation), default: true
 Position     = UDim2.new(...)               (window position), default: UDim2.new(0.03, 0, 0.3, 0)
 Scale        = number                       (UI scale), default: 1
-Size         = number                       (distance in studs that equals the radar radius.
-                                             Targets farther than this are pinned to the radar edge), default: 100
-Range        = number                       (max distance in studs, targets farther than this are hidden), default: 100
+Size         = number                       (DIAMETER of the radar circle in studs; targets farther than Size/2 are pinned to the edge),
+                                            default: 100
+Range        = number                       (max distance in studs; farther targets are hidden), default: 100
 Center       = Player|Model|BasePart|Vector3|CFrame
                                             (what the radar is centered on), default: LocalPlayer
 CenterOffset = Vector3                      (offset added to the center position), default: Vector3.zero
-TextHideThreshold = number 0-1              (hide target text when the target is closer to the edge than this),
-                                            default: 0.95
 Animated     = true|false                   (rotating sweep line, alias: Sweep), default: true
-SweepSpeed   = number                       (sweep rotation speed, degrees per second), default: 110
+SweepSpeed   = number                       (sweep speed, degrees per second), default: 110
+WorldView    = true|false                   (top-down view of the world around Center, see "WorldView"), default: false
+
+VisibleZone  = true|false  or  {            (zone drawn around the target, see "VisibleZone")
+	enabled  = true|false                   default: true
+	shape    = "circle"|"triangle"  or  {   (string form, or table form with its own settings)
+		shape = "circle",   width = 100                         -- table form for circle
+		shape = "triangle", rotation = 0, angle = 90, range = 10 -- table form for triangle
+	}
+	width    = number                       (circle diameter in pixels), default: 100
+	rotation = number                       (triangle rotation in degrees), default: 0
+	angle    = number                       (triangle angle in degrees, 1-180), default: 90
+	range    = number                       (triangle length in studs), default: 10
+	color    = Color3                       default: accent color
+	target   = Player|Model|BasePart|Vector3|CFrame  (what the zone follows), default: LocalPlayer
+}
 
 Targets      = { target, target, ... }      (see below)
 CustomWindow = { ... }                      (see "CustomWindow styling and presets")
 ```
+
+Use `shape` in one of the two forms. `VisibleZone = true|false` turns the whole zone on or off.
 
 ### Target parameters
 
@@ -347,7 +426,7 @@ CustomWindow = { ... }                      (see "CustomWindow styling and prese
 Targets = {
 	{
 		id = "example 1",                   -- string (unique id, used to change/remove the target)
-		target = workspace.ExamplePart,     -- Player|Model|BasePart (the object to track)
+		target = workspace.ExamplePart,     -- Player|Model|BasePart (the object to track; a character Model works too)
 		text = "example text",              -- string (label above the point), default: none
 		color = Color3.fromRGB(255, 255, 255), -- Color3 (point and label color), default: white
 		size = 8,                           -- number (point size in pixels), default: 8
@@ -358,43 +437,73 @@ Targets = {
 
 ## How to change radar
 
+### Parameters
+
+Every change goes through `:SetParameter`.
+
+```lua
+Radar:SetParameter({Visible = true|false})                -- show / hide the radar (animated)
+Radar:SetParameter({Title = "example"})                   -- title text
+Radar:SetParameter({Position = UDim2.new(0.5, 0, 0.5, 0)}) -- position (animated)
+Radar:SetParameter({Scale = 1.2})                         -- scale (animated)
+Radar:SetParameter({Size = 150})                          -- diameter of the circle in studs
+Radar:SetParameter({Range = 200})                         -- max visible distance in studs
+Radar:SetParameter({Center = workspace.ExamplePart})      -- center (Player, Model, BasePart, Vector3, CFrame)
+Radar:SetParameter({CenterOffset = Vector3.new(0, 0, 0)}) -- center offset
+Radar:SetParameter({Animated = true|false})               -- sweep line on / off
+Radar:SetParameter({SweepSpeed = 150})                    -- sweep speed, degrees per second
+Radar:SetParameter({WorldView = true|false})              -- top-down world view on / off
+```
+
+### VisibleZone on the fly
+
+```lua
+Radar:SetParameter({VisibleZone = true|false})            -- whole zone on / off
+Radar:SetParameter({VisibleZone = {enabled = false}})     -- zone off, settings kept
+Radar:SetParameter({VisibleZone = {shape = "triangle", angle = 45, range = 20, rotation = 30}})
+Radar:SetParameter({VisibleZone = {shape = {shape = "circle", width = 150}}})
+Radar:SetParameter({VisibleZone = {target = workspace.ExamplePart, color = Color3.fromRGB(255, 0, 0)}})
+```
+
+Values you do not pass keep their current value.
+
 ### Targets
 
 ```lua
-:Set({id = "example", target = workspace.ExamplePart, text = "new text", color = Color3.fromRGB(255, 0, 0)}) -- add or update one target
-:Set({
+Radar:Set({id = "example", target = workspace.ExamplePart, text = "new text", color = Color3.fromRGB(255, 0, 0)}) -- add or update one target
+Radar:Set({
 	{id = "example 1", target = workspace.ExamplePart1},
 	{id = "example 2", target = workspace.ExamplePart2},
 })                                                                      -- several targets at once
-:RemoveTarget("example")                                                -- remove a target by id
-:Clear()                                                                -- remove all targets
+Radar:RemoveTarget("example")                                           -- remove a target by id
+Radar:Clear()                                                           -- remove all targets
 ```
 
 > `:Set` replaces the whole target. Fields you do not pass go back to their defaults, so always pass `target` again (and `text` / `color` / `size` if you want to keep them).
 
-### Parameters
-
-```lua
-:SetParameter({Title = "example"})                        -- change title text
-:SetParameter({Position = UDim2.new(0.5, 0, 0.5, 0)})     -- change position (animated)
-:SetParameter({Scale = 1.2})                              -- change scale (animated)
-:SetParameter({Size = 150})                               -- change radar radius in studs
-:SetParameter({Range = 200})                              -- change max visible distance
-:SetParameter({Center = workspace.ExamplePart})           -- change radar center
-:SetParameter({CenterOffset = Vector3.new(0, 0, 0)})      -- change center offset
-:SetParameter({TextHideThreshold = 0.9})                  -- change text hide threshold
-:SetParameter({Animated = true|false})                    -- turn the sweep line on|off
-:SetParameter({SweepSpeed = 150})                         -- change sweep speed
-```
-
 ### Other functions
 
 ```lua
-:Visible(true|false)       -- show / hide the radar (animated)
-:SetCustomWindow({...})    -- change style on the fly, see CustomWindow section
-:ApplyPreset(Guis.Presets.Blue) -- same as :SetCustomWindow
-:Remove()                  -- destroy the radar
+Radar:IsVisible()           -- returns true|false
+Radar:SetCustomWindow({...})    -- change style on the fly, see CustomWindow section
+Radar:ApplyPreset(Guis.Presets.Blue) -- same as :SetCustomWindow
+Radar:Remove()              -- destroy the radar
 ```
+
+## VisibleZone
+
+The zone is drawn around the point of `VisibleZone.target` on the radar. It shows what that object (an NPC for example) can see.
+
+- **circle**: a filled circle with a border. `width` is its diameter in pixels. The circle is drawn at the target position.
+- **triangle**: a sector from the target position, pointing where the target is looking. `angle` is the full opening angle (`90` = square corner, `45` = narrower, `180` = half circle). `range` is how far the sector reaches in studs. `rotation` turns the sector.
+
+Sector parts that go outside the radar circle are hidden automatically.
+
+## WorldView
+
+With `WorldView = true` the radar shows a top-down view of the parts around `Center`, rotated so the camera's forward direction points up. The sweep line is hidden. Parts are drawn as colored rectangles, balls and cylinders are drawn as circles. Terrain is drawn as colored cells. Anything outside the radar circle is cut off.
+
+The range is `Size / 2 * 5` studs, so with `Size = 100` the view reaches about 250 studs. Targets and the visible zone use `Size / 2` as the circle radius.
 
 ---
 
@@ -416,7 +525,7 @@ InfoGui:SetCustomWindow({Accent = {color = Color3.fromRGB(255, 66, 84)}})
 
 ## Presets
 
-Ready-made semi-transparent glass styles in blue, green and red. They work for all three windows.
+Ready-made semi-transparent glass styles in blue, green, red and dark. They work for all three windows.
 
 ```lua
 local InfoGui = Guis.createInfoGui({Title = "Example", CustomWindow = Guis.Presets.Blue})
@@ -443,7 +552,7 @@ local Purple = Guis.Presets.Make(Color3.fromRGB(170, 90, 255), Color3.fromRGB(18
 | `Background` | `color`, `transparency` | `(14,17,26)`, `0.08` (Info Text: `0.15`, Radar: `(12,14,22)`, `0.08`) | I T R |
 | `Topbar` | `color`, `transparency` | `(22,26,38)`, `0.2` | I |
 | `TopbarLine` | `color` (accent bar in the title) | accent color | I R |
-| `Accent` | `color` (main accent: toggles, hovers, sweep) | `(70,140,255)` | I R |
+| `Accent` | `color` (main accent: toggles, hovers, sweep, resize grip) | `(70,140,255)` | I R |
 | `Title` | `color` (Radar also: `transparency`) | `(245,247,255)` | I R |
 | `Border` | `color`, `thickness`, `transparency` | `(70,85,125)`, `1` (Radar: `1.5`), `0.2` | I T R |
 | `Corner` | `radius` | `10` (Info Text: `8`, Radar: `14`) | I T R |
@@ -454,7 +563,6 @@ local Purple = Guis.Presets.Make(Color3.fromRGB(170, 90, 255), Color3.fromRGB(18
 | `Font` | `title`, `text` (`Enum.Font`) | `GothamSemibold`, `GothamMedium` | I T R |
 | `ToggleImage` | `opened`, `collapsed` (asset ids for the collapse button arrow) | text arrows | I |
 | `Padding` | `value` (space around the text in the window) | `8` | T |
-| `ShowWindow` | `true|false` (draw the background window) | `false` | T |
 | `Radar` | `color`, `transparency`, `sweep` (`true|false`) | `(6,8,14)`, `0.1`, `true` | R |
 | `Grid` | `color` (radar rings) | `(70,80,105)` | R |
 | `Crosshair` | `color` (radar cross lines) | `(60,68,90)` | R |
