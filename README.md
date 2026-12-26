@@ -72,8 +72,9 @@ Collapsed    = true|false                   (start collapsed; a saved collapsed 
 AutoSize = {
 	enabled            = true|false         (window fits its content), default: true
 	side               = see the list below (direction the window grows to), default: "down"
-	WindowEdge         = true|false         (limit growth by the screen edge), default: false
-	WindowEdgeWithSize = true|false         (with WindowEdge: also never exceed Size), default: false
+	WindowEdge         = true|false         (extend the window to the screen edge in the direction(s) of `side`:
+	                                         down = height, right = width, down-right = both), default: false
+	WindowEdgeWithSize = true|false         (with WindowEdge: never extend past Size, only up to the screen edge), default: false
 }
 
 CustomSize = true|false  or  {              (manual resize with a grip, see "Resize grip (CustomSize)")
@@ -102,14 +103,17 @@ CustomWindow = { ... }                      (colors / style, see "CustomWindow s
 
 A pair of opposite directions (`left-right`, `up-down`) is not valid: the window falls back to vertical auto size.
 
+A window that grows `left` or `up` is kept on the screen: if its growth would move it past an edge, the position is shifted back (only the position changes, not the size).
+
 ### Resize grip (CustomSize)
 
-With `CustomSize.enabled = true` a small right triangle hangs outside the window corner you choose. Drag it to resize the window. The opposite corner stays where it is.
+With `CustomSize.enabled = true` a thin line bent by 90 degrees (an "⌟" shape) hangs outside the window corner you choose. Drag it to resize the window. The opposite corner stays where it is. When you change `corner` on a running window, the line moves around the window like a snake: it straightens, travels along the edge and bends again at the new corner.
 
 - AutoSize and WindowEdge stop working while CustomSize is on, so the size you set is kept.
+- Turning CustomSize on in an open window keeps the size the window has at that moment, including a size chosen by AutoSize. If the window is collapsed, its last expanded size is used.
 - The window's anchor is set to the top-left corner. Position values are top-left offsets.
 - The grip is hidden while the window is collapsed. Resizing is not possible while collapsed.
-- The grip uses the `Accent` color from `CustomWindow`.
+- The grip is filled with the `Background` color and outlined with the `Border` color of `CustomWindow` (a thin line, like the window border). When you hover or hold it, it gets wider and a bit brighter; the outline keeps its color.
 - The size is saved with `SavePos` (when CustomSize is on) and restored on the next creation.
 
 ### Line parameters
@@ -137,11 +141,14 @@ Lines = {
 			enabledColor = Color3.fromRGB(70, 140, 255),  -- Color3 (alias: color), default: accent color
 			disabledColor = Color3.fromRGB(40, 45, 62),   -- Color3, default: dark gray
 			outlineColor = Color3.fromRGB(88, 95, 120),   -- Color3 (track outline, both states)
-			image = "rbxassetid://0",       -- string (image for the knob), default: none
+			imageOn = 131404694292521,      -- string|number (knob image while the toggle is ON), default: none
+			imageOff = "rbxassetid://0",    -- string|number (knob image while the toggle is OFF), default: none
 		},
 	},
 }
 ```
+
+Knob images: a number or a string of digits is turned into `rbxassetid://<id>`, so `imageOn = 131404694292521` and `imageOn = "rbxassetid://131404694292521"` are the same. Invalid values (`0`, `nil`, text without digits such as `"ыоывраоарвы"`) show the default toggle knob.
 
 Minimal line with a toggle:
 
@@ -150,6 +157,25 @@ Minimal line with a toggle:
 ```
 
 ## How to change info gui
+
+### Reading lines
+
+`GetLines()` returns a copy of every line in display order. Each copy has `id`, `text`, `order` and `toggle` (when the line has one). Changing a copy does not change the window: use `SetLine` to change a line and `RemoveLine` to remove it.
+
+```lua
+local lines = InfoGui:GetLines()
+-- lines = {
+--     {id = "example 1", text = {text = "example text 1", color = ...}, order = 1},
+--     {id = "example 2", text = {text = "Hello World", color = ...}, order = 2, toggle = {value = false, ...}},
+-- }
+
+for _, line in ipairs(lines) do
+    if line.text.text == "Hello World" then
+        InfoGui:SetLine({id = line.id, text = {color = Color3.fromRGB(255, 0, 0)}})  -- change this line
+        -- or: InfoGui:RemoveLine(line.id)                                           -- remove this line
+    end
+end
+```
 
 ### Window parameters
 
@@ -177,7 +203,7 @@ InfoGui:SetParameter({CustomSize = true})                                 -- sho
 InfoGui:SetParameter({CustomSize = false})
 ```
 
-Turning the grip on keeps the window where it is (top-left corner stays in place). Turning it off returns the anchor from `AutoSize.side`.
+Turning the grip on keeps the window where it is and at its current size (top-left corner stays in place). Turning it off returns the anchor from `AutoSize.side` and AutoSize works again.
 
 ### SavePos on the fly
 
@@ -200,9 +226,10 @@ InfoGui:SetLine({id = "example toggle", toggle = {value = true}})        -- chan
 ```
 
 ```lua
-InfoGui:RemoveLine("example")  -- remove a line by id
-InfoGui:Clear()                -- remove all lines
-InfoGui:GetLines()             -- returns a sorted table with all line ids
+InfoGui:RemoveLine("example")                  -- remove one line by id
+InfoGui:RemoveLine("line1", "line2", "line3")   -- remove several lines at once
+InfoGui:RemoveLine()                            -- remove ALL lines
+InfoGui:GetLines()                              -- returns a list of line copies (see "Reading lines")
 ```
 
 ### AutoSize
@@ -341,8 +368,9 @@ InfoText:SetLine({
 	{id = "example 2", text = {text = "example text 2"}},
 })                                                              -- several lines at once
 InfoText:SetLine({color = Color3.fromRGB(255, 255, 255)})        -- no id: applies the fields to ALL existing lines
-InfoText:RemoveLine("example")                                   -- remove a line by id
-InfoText:Clear()                                                 -- remove all lines
+InfoText:RemoveLine("example")                  -- remove one line by id
+InfoText:RemoveLine("line1", "line2")            -- remove several lines at once
+InfoText:RemoveLine()                            -- remove ALL lines
 ```
 
 ### Other functions
@@ -402,10 +430,7 @@ WorldView    = true|false                   (top-down view of the world around C
 
 VisibleZone  = true|false  or  {            (zone drawn around the target, see "VisibleZone")
 	enabled  = true|false                   default: true
-	shape    = "circle"|"triangle"  or  {   (string form, or table form with its own settings)
-		shape = "circle",   width = 100                         -- table form for circle
-		shape = "triangle", rotation = 0, angle = 90, range = 10 -- table form for triangle
-	}
+	shape    = "circle"|"triangle"          (shape of the zone), default: "circle"
 	width    = number                       (circle diameter in pixels), default: 100
 	rotation = number                       (triangle rotation in degrees), default: 0
 	angle    = number                       (triangle angle in degrees, 1-180), default: 90
@@ -418,7 +443,7 @@ Targets      = { target, target, ... }      (see below)
 CustomWindow = { ... }                      (see "CustomWindow styling and presets")
 ```
 
-Use `shape` in one of the two forms. `VisibleZone = true|false` turns the whole zone on or off.
+All zone keys sit on the same level: `{shape = "circle", width = 150}` or `{shape = "triangle", angle = 45, range = 20, rotation = 30}`. `VisibleZone = true|false` turns the whole zone on or off.
 
 ### Target parameters
 
@@ -461,7 +486,7 @@ Radar:SetParameter({WorldView = true|false})              -- top-down world view
 Radar:SetParameter({VisibleZone = true|false})            -- whole zone on / off
 Radar:SetParameter({VisibleZone = {enabled = false}})     -- zone off, settings kept
 Radar:SetParameter({VisibleZone = {shape = "triangle", angle = 45, range = 20, rotation = 30}})
-Radar:SetParameter({VisibleZone = {shape = {shape = "circle", width = 150}}})
+Radar:SetParameter({VisibleZone = {shape = "circle", width = 150}})
 Radar:SetParameter({VisibleZone = {target = workspace.ExamplePart, color = Color3.fromRGB(255, 0, 0)}})
 ```
 
@@ -552,7 +577,7 @@ local Purple = Guis.Presets.Make(Color3.fromRGB(170, 90, 255), Color3.fromRGB(18
 | `Background` | `color`, `transparency` | `(14,17,26)`, `0.08` (Info Text: `0.15`, Radar: `(12,14,22)`, `0.08`) | I T R |
 | `Topbar` | `color`, `transparency` | `(22,26,38)`, `0.2` | I |
 | `TopbarLine` | `color` (accent bar in the title) | accent color | I R |
-| `Accent` | `color` (main accent: toggles, hovers, sweep, resize grip) | `(70,140,255)` | I R |
+| `Accent` | `color` (main accent: toggles, hovers, sweep) | `(70,140,255)` | I R |
 | `Title` | `color` (Radar also: `transparency`) | `(245,247,255)` | I R |
 | `Border` | `color`, `thickness`, `transparency` | `(70,85,125)`, `1` (Radar: `1.5`), `0.2` | I T R |
 | `Corner` | `radius` | `10` (Info Text: `8`, Radar: `14`) | I T R |
