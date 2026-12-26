@@ -201,6 +201,7 @@ function createInfoGui(config)
     local CoreGui          = game:GetService("CoreGui")
     local HttpService      = game:GetService("HttpService")
     local TextService      = game:GetService("TextService")
+    local RunService       = game:GetService("RunService")
 
     local function resolveUDim2(val, default)
         if typeof(val) == "UDim2" then return val end
@@ -393,8 +394,8 @@ function createInfoGui(config)
         frame.Position = position
     else
         frame.Position = UDim2.new(
-            position.X.Scale + anchorX * size.X.Offset, position.X.Offset,
-            position.Y.Scale + anchorY * headerHeight, position.Y.Offset
+            position.X.Scale, position.X.Offset + anchorX * size.X.Offset * scale,
+            position.Y.Scale, position.Y.Offset + anchorY * headerHeight * scale
         )
     end
 
@@ -623,6 +624,19 @@ function createInfoGui(config)
 
     local function isEdgeMode() return autoSizeWindowEdge end
 
+    -- Ширина самой широкой строки: текст + отступы (в них уже учтено место под тогл).
+    -- Страхует расчёт по layout, который мог не учесть тогл.
+    local function measureLinesWidth()
+        local w = 0
+        for _, ui in pairs(labels) do
+            local outline = ui.text:FindFirstChild("Outline")
+            local op = outline and outline.Thickness or 0
+            local pad = ui.padding.PaddingLeft.Offset + ui.padding.PaddingRight.Offset
+            w = math.max(w, ui.text.TextBounds.X + op * 2 + pad)
+        end
+        return w
+    end
+
     local function updateFrameSize(animate)
         if customSize.enabled then
             local targetWidth = size.X.Offset
@@ -651,6 +665,7 @@ function createInfoGui(config)
         local targetHeight = size.Y.Offset
 
         local contentW = getContentWidthLogical()
+        if autoSizeX then contentW = math.max(contentW, measureLinesWidth()) end
         local contentH = getContentHeightLogical()
         local maxX, maxY = getEffectiveMaxSize()
 
@@ -1215,7 +1230,8 @@ function createInfoGui(config)
     local function setAnchorKeepTL(ax, ay)
         local p = frame.Position
         local old = frame.AnchorPoint
-        local w, h = frame.Size.X.Offset, frame.Size.Y.Offset
+        local k = getScale()
+        local w, h = frame.Size.X.Offset * k, frame.Size.Y.Offset * k
         local tlX = p.X.Offset - old.X * w
         local tlY = p.Y.Offset - old.Y * h
         frame.AnchorPoint = Vector2.new(ax, ay)
@@ -1275,62 +1291,164 @@ function createInfoGui(config)
     connect(screen:GetPropertyChangedSignal("AbsoluteSize"), keepOnScreen)
     task.defer(keepOnScreen)
 
-    -- Ручка CustomSize: дуга вокруг угла окна, висит снаружи.
-    -- Состоит из коротких скруглённых отрезков; каждый отрезок ловит нажатие.
-    local GRIP_RADIUS, GRIP_THICK, GRIP_GAP = 24, 8, 4
-    local GRIP_A0, GRIP_A1, GRIP_STEPS = -60, 140, 20  -- для нижнего правого угла: -60 вверх-вправо, 140 вниз-влево
+    -- Ручка CustomSize: скобка "⌟" вокруг угла окна, висит снаружи.
+    -- Форма цельная: две прямые руки и скруглённый изгиб из тонких отрезков с круглыми концами.
+    -- При смене угла скобка плавно едет по периметру окна и поворачивается.
+    local GRIP_ARM, GRIP_THICK, GRIP_GAP, GRIP_RADIUS = 34, 6, 8, 10
+    local GRIP_HIT = 10  -- на сколько толще невидимая зона нажатия
     local grip = Instance.new("Frame")
     grip.Name = "ResizeGrip"
     grip.BackgroundTransparency = 1
     grip.BorderSizePixel = 0
-    grip.Size = UDim2.fromOffset(0, 0)
+    grip.Size = UDim2.new(1, 0, 1, 0)
     grip.ZIndex = 6
     grip.Visible = false
     grip.Parent = frame
 
-    local gripSegs = {}
-    for i = 1, GRIP_STEPS do
-        local seg = Instance.new("Frame")
-        seg.Name = "Seg" .. i
-        seg.AnchorPoint = Vector2.new(0.5, 0.5)
-        seg.BackgroundColor3 = accentColor()
-        seg.BackgroundTransparency = 1
-        seg.BorderSizePixel = 0
-        seg.Active = true
-        seg.ZIndex = 6
-        seg.Parent = grip
-        local c = Instance.new("UICorner")
-        c.CornerRadius = UDim.new(1, 0)
-        c.Parent = seg
-        gripSegs[i] = seg
+    -- Форма в локальных координатах: внешний угол изгиба в (0, 0), руки идут вверх и влево
+    local gripPoints = {}
+    do
+        local o = GRIP_THICK / 2
+        local r = GRIP_RADIUS
+        local c = -(o + r)
+        table.insert(gripPoints, Vector2.new(-o, -GRIP_ARM))
+        local steps = 10
+        for i = 0, steps do
+            local a = math.rad(90 * i / steps)
+            table.insert(gripPoints, Vector2.new(c + r * math.cos(a), c + r * math.sin(a)))
+        end
+        table.insert(gripPoints, Vector2.new(-GRIP_ARM, -o))
     end
 
-    -- Точка дуги относительно угла окна; для других углов дуга отражается
-    local function gripPoint(deg)
-        local right, bottom = cornerFlags()
-        local sx = right and 1 or -1
-        local sy = bottom and 1 or -1
-        local r = math.rad(deg)
-        return Vector2.new(sx * math.cos(r) * GRIP_RADIUS, sy * math.sin(r) * GRIP_RADIUS)
+    local gripParts = {}
+    for i = 1, #gripPoints - 1 do
+        local p0, p1 = gripPoints[i], gripPoints[i + 1]
+        local d = p1 - p0
+        local vis = Instance.new("Frame")
+        vis.Name = "Seg" .. i
+        vis.AnchorPoint = Vector2.new(0.5, 0.5)
+        vis.Size = UDim2.fromOffset(d.Magnitude + 1, GRIP_THICK)
+        vis.BackgroundColor3 = accentColor()
+        vis.BackgroundTransparency = 1
+        vis.BorderSizePixel = 0
+        vis.ZIndex = 6
+        vis.Parent = grip
+
+        local hit = Instance.new("Frame")
+        hit.Name = "Hit" .. i
+        hit.AnchorPoint = Vector2.new(0.5, 0.5)
+        hit.Size = UDim2.fromOffset(d.Magnitude + 1 + GRIP_HIT, GRIP_THICK + GRIP_HIT)
+        hit.BackgroundTransparency = 1
+        hit.BorderSizePixel = 0
+        hit.Active = true
+        hit.ZIndex = 7
+        hit.Parent = grip
+
+        table.insert(gripParts, {
+            vis = vis, hit = hit,
+            center = (p0 + p1) * 0.5,
+            angle = math.deg(math.atan2(d.Y, d.X)),
+        })
     end
 
-    local function applyGripLayout()
-        local right, bottom = cornerFlags()
-        local sx = right and 1 or -1
-        local sy = bottom and 1 or -1
-        grip.Position = UDim2.new(right and 1 or 0, sx * GRIP_GAP, bottom and 1 or 0, sy * GRIP_GAP)
-        local step = (GRIP_A1 - GRIP_A0) / GRIP_STEPS
-        for i, seg in ipairs(gripSegs) do
-            local p0 = gripPoint(GRIP_A0 + (i - 1) * step)
-            local p1 = gripPoint(GRIP_A0 + i * step)
-            local mid = (p0 + p1) * 0.5
-            local d = p1 - p0
-            seg.Position = UDim2.new(0, mid.X, 0, mid.Y)
-            seg.Size = UDim2.fromOffset(d.Magnitude + 1, GRIP_THICK)
-            seg.Rotation = math.deg(math.atan2(d.Y, d.X))
+    -- Круглые концы скобки
+    local gripCaps = {}
+    for _, pt in ipairs({ gripPoints[1], gripPoints[#gripPoints] }) do
+        local cap = Instance.new("Frame")
+        cap.Name = "Cap"
+        cap.AnchorPoint = Vector2.new(0.5, 0.5)
+        cap.Size = UDim2.fromOffset(GRIP_THICK, GRIP_THICK)
+        cap.BackgroundColor3 = accentColor()
+        cap.BackgroundTransparency = 1
+        cap.BorderSizePixel = 0
+        cap.ZIndex = 6
+        cap.Parent = grip
+        local cc = Instance.new("UICorner")
+        cc.CornerRadius = UDim.new(1, 0)
+        cc.Parent = cap
+        table.insert(gripCaps, { frame = cap, point = pt })
+    end
+
+    local function setGripColor(c)
+        for _, part in ipairs(gripParts) do part.vis.BackgroundColor3 = c end
+        for _, cap in ipairs(gripCaps) do cap.frame.BackgroundColor3 = c end
+    end
+
+    -- Углы по часовой стрелке (в порядке обхода периметра): фаза 0, 1, 2, 3.
+    -- Скобка в фазе p повёрнута на 90 * p градусов; между углами положение интерполируется.
+    local GRIP_CORNER_ORDER = { "bottom-right", "bottom-left", "top-left", "top-right" }
+    local GRIP_CORNER_DATA = {
+        { sx = 1, sy = 1, ox = GRIP_GAP, oy = GRIP_GAP },
+        { sx = 0, sy = 1, ox = -GRIP_GAP, oy = GRIP_GAP },
+        { sx = 0, sy = 0, ox = -GRIP_GAP, oy = -GRIP_GAP },
+        { sx = 1, sy = 0, ox = GRIP_GAP, oy = -GRIP_GAP },
+    }
+    local function cornerPhase(name)
+        for i, n in ipairs(GRIP_CORNER_ORDER) do
+            if n == name then return i - 1 end
+        end
+        return 0
+    end
+    local gripPhase = cornerPhase(customSize.corner)
+    local gripAnim
+
+    local function layoutGrip()
+        local base = math.floor(gripPhase)
+        local u = gripPhase - base
+        local a = GRIP_CORNER_DATA[base % 4 + 1]
+        local b = GRIP_CORNER_DATA[(base + 1) % 4 + 1]
+        local sx = a.sx + (b.sx - a.sx) * u
+        local sy = a.sy + (b.sy - a.sy) * u
+        local ox = a.ox + (b.ox - a.ox) * u
+        local oy = a.oy + (b.oy - a.oy) * u
+        local deg = 90 * gripPhase
+        local rad = math.rad(deg)
+        local cs, sn = math.cos(rad), math.sin(rad)
+        local function rot(v)
+            return Vector2.new(v.X * cs - v.Y * sn, v.X * sn + v.Y * cs)
+        end
+        for _, part in ipairs(gripParts) do
+            local c = rot(part.center)
+            local pos = UDim2.new(sx, ox + c.X, sy, oy + c.Y)
+            local rotation = part.angle + deg
+            part.vis.Position = pos
+            part.vis.Rotation = rotation
+            part.hit.Position = pos
+            part.hit.Rotation = rotation
+        end
+        for _, cap in ipairs(gripCaps) do
+            local c = rot(cap.point)
+            cap.frame.Position = UDim2.new(sx, ox + c.X, sy, oy + c.Y)
         end
     end
-    applyGripLayout()
+
+    -- Ставит скобку в угол customSize.corner. animate = true: плавно едет по кратчайшему пути по периметру.
+    local function applyGripLayout(animate)
+        local target = cornerPhase(customSize.corner)
+        local delta = (target - gripPhase) % 4
+        if delta > 2 then delta = delta - 4 end
+        if gripAnim then gripAnim:Disconnect() gripAnim = nil end
+        if not animate or not grip.Visible or math.abs(delta) < 1e-3 then
+            gripPhase = gripPhase + delta
+            layoutGrip()
+            return
+        end
+        local startPhase, t0 = gripPhase, os.clock()
+        local dur = 0.3 + 0.25 * math.abs(delta)
+        local conn
+        conn = RunService.RenderStepped:Connect(function()
+            local alpha = math.clamp((os.clock() - t0) / dur, 0, 1)
+            local eased = alpha < 0.5 and 2 * alpha * alpha or 1 - ((-2 * alpha + 2) ^ 2) / 2
+            gripPhase = startPhase + delta * eased
+            layoutGrip()
+            if alpha >= 1 then
+                conn:Disconnect()
+                if gripAnim == conn then gripAnim = nil end
+            end
+        end)
+        gripAnim = conn
+    end
+    applyGripLayout(false)
 
     local gripToken = 0
     refreshGrip = function(animate)
@@ -1338,8 +1456,12 @@ function createInfoGui(config)
         gripToken = gripToken + 1
         local my = gripToken
         if show then grip.Visible = true end
-        for _, seg in ipairs(gripSegs) do
-            tween(seg, quickInfo, { BackgroundTransparency = show and 0.1 or 1 }, not animate)
+        local t = show and 0.1 or 1
+        for _, part in ipairs(gripParts) do
+            tween(part.vis, quickInfo, { BackgroundTransparency = t }, not animate)
+        end
+        for _, cap in ipairs(gripCaps) do
+            tween(cap.frame, quickInfo, { BackgroundTransparency = t }, not animate)
         end
         if not show then
             if not animate then
@@ -1429,8 +1551,8 @@ function createInfoGui(config)
         rsPos = Vector2.new(frame.Position.X.Offset, frame.Position.Y.Offset)
         rsScale = Vector2.new(frame.Position.X.Scale, frame.Position.Y.Scale)
     end
-    for _, seg in ipairs(gripSegs) do
-        connect(seg.InputBegan, startGripResize)
+    for _, part in ipairs(gripParts) do
+        connect(part.hit.InputBegan, startGripResize)
     end
 
     -- Движение ловим глобально, чтобы не терять его за пределами окна
@@ -1586,7 +1708,7 @@ function createInfoGui(config)
             customSize.corner = cn
             applyModeFlags()
             setAnchorKeepTL(anchorX, anchorY)
-            applyGripLayout()
+            applyGripLayout(true)
             refreshGrip(true)
             updateFrameSize(true)
         end
@@ -1652,15 +1774,14 @@ function createInfoGui(config)
             local sizeY = frame.Size.Y.Offset
             local oldAnchor = frame.AnchorPoint
 
-            local tlScaleX = pos.X.Scale - oldAnchor.X * sizeX
-            local tlOffsetX = pos.X.Offset - oldAnchor.X * sizeX
-            local tlScaleY = pos.Y.Scale - oldAnchor.Y * sizeY
-            local tlOffsetY = pos.Y.Offset - oldAnchor.Y * sizeY
+            local k = getScale()
+            local tlOffsetX = pos.X.Offset - oldAnchor.X * sizeX * k
+            local tlOffsetY = pos.Y.Offset - oldAnchor.Y * sizeY * k
 
             frame.AnchorPoint = Vector2.new(anchorX, anchorY)
             frame.Position = UDim2.new(
-                tlScaleX + anchorX * sizeX, tlOffsetX + anchorX * sizeX,
-                tlScaleY + anchorY * sizeY, tlOffsetY + anchorY * sizeY
+                pos.X.Scale, tlOffsetX + anchorX * sizeX * k,
+                pos.Y.Scale, tlOffsetY + anchorY * sizeY * k
             )
 
             if autoSizeX then
@@ -1719,7 +1840,7 @@ function createInfoGui(config)
             local ac = accentColor()
             tween(accent, tweenInfo, { BackgroundColor3 = ac })
             tween(accentGlow, tweenInfo, { Color = ac })
-            for _, seg in ipairs(gripSegs) do seg.BackgroundColor3 = ac end
+            setGripColor(ac)
             if not pick(scrollbarCfg, "color", "Color") then
                 tween(scrolling, tweenInfo, { ScrollBarImageColor3 = ac })
             end
@@ -1815,6 +1936,7 @@ function createInfoGui(config)
 
     function api:Remove()
         if activeTween then activeTween:Cancel() activeTween = nil end
+        if gripAnim then gripAnim:Disconnect() gripAnim = nil end
         for _, c in ipairs(connections) do c:Disconnect() end
         connections = {}
         if screen then screen:Destroy() screen = nil end
