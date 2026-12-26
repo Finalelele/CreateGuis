@@ -593,30 +593,28 @@ function createInfoGui(config)
     local function getContentHeightLogical() return layout.AbsoluteContentSize.Y / getScale() end
     local function getContentWidthLogical() return layout.AbsoluteContentSize.X / getScale() end
 
+    -- Максимальный размер окна. WindowEdge действует только по осям роста выбранной стороны:
+    -- down -> высота, right -> ширина, down-right -> обе. Остальные оси берутся из Size.
     local function getEffectiveMaxSize()
         local maxX = size.X.Offset
         local maxY = size.Y.Offset
 
         if autoSizeWindowEdge then
-            local screenSize = screen.AbsoluteSize
-            local absPos = frame.AbsolutePosition
+            local sw, sh = screen.AbsoluteSize.X, screen.AbsoluteSize.Y
+            local k = getScale()
+            local p = frame.Position
+            local posX = p.X.Scale * sw + p.X.Offset   -- при якоре 0 это левый край, при 1 правый
+            local posY = p.Y.Scale * sh + p.Y.Offset   -- при якоре 0 это верхний край, при 1 нижний
 
-            if anchorY == 0 then
-                local edgeAvailable = (screenSize.Y - absPos.Y - EDGE_MARGIN) / getScale()
-                maxY = autoSizeWindowEdgeWithSize and math.min(size.Y.Offset, edgeAvailable) or edgeAvailable
-            else
-                local topY = frame.AbsolutePosition.Y - frame.AbsoluteSize.Y
-                local edgeAvailable = (topY - EDGE_MARGIN) / getScale()
-                maxY = autoSizeWindowEdgeWithSize and math.min(size.Y.Offset, edgeAvailable) or edgeAvailable
+            if autoSizeX then
+                local room = anchorX == 0 and (sw - posX) or posX
+                local edge = (room - EDGE_MARGIN) / k
+                maxX = autoSizeWindowEdgeWithSize and math.min(size.X.Offset, edge) or edge
             end
-
-            if anchorX == 0 then
-                local edgeAvailable = (screenSize.X - absPos.X - EDGE_MARGIN) / getScale()
-                maxX = autoSizeWindowEdgeWithSize and math.min(size.X.Offset, edgeAvailable) or edgeAvailable
-            else
-                local leftX = frame.AbsolutePosition.X - frame.AbsoluteSize.X
-                local edgeAvailable = (leftX - EDGE_MARGIN) / getScale()
-                maxX = autoSizeWindowEdgeWithSize and math.min(size.X.Offset, edgeAvailable) or edgeAvailable
+            if autoSizeY then
+                local room = anchorY == 0 and (sh - posY) or posY
+                local edge = (room - EDGE_MARGIN) / k
+                maxY = autoSizeWindowEdgeWithSize and math.min(size.Y.Offset, edge) or edge
             end
         end
         return math.max(maxX, 50), math.max(maxY, headerHeight)
@@ -681,13 +679,14 @@ function createInfoGui(config)
             end
         else
             if autoSizeEnabled then
-                if autoSizeX then
+                -- с WindowEdge окно тянется до края экрана по оси роста, без WindowEdge растёт по содержимому
+                if autoSizeX and not autoSizeWindowEdge then
                     targetWidth = math.max(minW, math.min(contentW + 20, maxX))
                 else
                     targetWidth = math.max(minW, maxX)
                 end
 
-                if autoSizeY then
+                if autoSizeY and not autoSizeWindowEdge then
                     targetHeight = math.clamp(headerHeight + contentH + bottomPadding, headerHeight, maxY)
                 else
                     targetHeight = maxY
@@ -1248,13 +1247,20 @@ function createInfoGui(config)
             or input.UserInputType == Enum.UserInputType.Touch
     end
 
-    -- Тень. Размер SliceScale ограничен размером окна: углы 9-slice не должны
-    -- быть больше половины окна, иначе маленькое (свёрнутое) окно растягивает тень
+    -- Тень (9-slice). У маленького окна (свёрнутого) углы картинки не помещаются, и тень "раздувается".
+    -- Поэтому для маленького окна тень уменьшается целиком: отступ и углы в одной пропорции,
+    -- форма и яркость свечения у края окна остаются такими же, как у развёрнутого окна.
     local function refreshShadow()
         local pad = math.max(tonumber(pick(shadowCfg, "size", "Size")) or 30, 1)
-        shadow.Size = UDim2.new(1, pad * 2, 1, pad * 2)
-        local minDim = math.min(frame.Size.X.Offset, frame.Size.Y.Offset) + pad * 2
-        shadow.SliceScale = math.clamp(math.min(pad / 24, minDim / 100), 0.05, 1.5)
+        local s0 = math.clamp(pad / 24, 0.7, 1.5)
+        local minDim = math.min(frame.Size.X.Offset, frame.Size.Y.Offset)
+        -- 111 = сумма ширин углов картинки тени при SliceScale = 1 (49 + 62 px)
+        local need = 111 * s0 - 2 * pad
+        local m = 1
+        if need > 0 and minDim < need then m = math.max(minDim / need, 0.05) end
+        local padEff = pad * m
+        shadow.Size = UDim2.new(1, padEff * 2, 1, padEff * 2)
+        shadow.SliceScale = s0 * m
     end
     refreshShadow()
     connect(frame:GetPropertyChangedSignal("Size"), refreshShadow)
@@ -1291,186 +1297,363 @@ function createInfoGui(config)
     connect(screen:GetPropertyChangedSignal("AbsoluteSize"), keepOnScreen)
     task.defer(keepOnScreen)
 
-    -- Ручка CustomSize: скобка "⌟" вокруг угла окна, висит снаружи.
-    -- Форма цельная: две прямые руки и скруглённый изгиб из тонких отрезков с круглыми концами.
-    -- При смене угла скобка плавно едет по периметру окна и поворачивается.
-    local GRIP_ARM, GRIP_THICK, GRIP_GAP, GRIP_RADIUS = 34, 6, 8, 10
-    local GRIP_HIT = 10  -- на сколько толще невидимая зона нажатия
-    local grip = Instance.new("Frame")
-    grip.Name = "ResizeGrip"
-    grip.BackgroundTransparency = 1
-    grip.BorderSizePixel = 0
-    grip.Size = UDim2.new(1, 0, 1, 0)
-    grip.ZIndex = 6
-    grip.Visible = false
-    grip.Parent = frame
-
-    -- Форма в локальных координатах: внешний угол изгиба в (0, 0), руки идут вверх и влево
-    local gripPoints = {}
+    -- Ручка CustomSize: цельная линия, согнутая на 90°, висит снаружи окна ("⌟" в углу).
+    -- Линия едет вдоль контура окна как змейка: на прямых участках вытягивается, на углах гнётся.
+    -- Контур это скруглённый прямоугольник вокруг окна. Прямые куски это Frame, изгибы это четверти
+    -- кольца (круг с UIStroke, обрезанный квадратом), поэтому форма гладкая и без стыков.
+    -- Всё собрано в do-блок, чтобы не расходовать лимит локальных переменных функции.
+    local gripState = { dirty = true, conn = nil, interactive = {}, apply = nil }
     do
-        local o = GRIP_THICK / 2
-        local r = GRIP_RADIUS
-        local c = -(o + r)
-        table.insert(gripPoints, Vector2.new(-o, -GRIP_ARM))
-        local steps = 10
-        for i = 0, steps do
-            local a = math.rad(90 * i / steps)
-            table.insert(gripPoints, Vector2.new(c + r * math.cos(a), c + r * math.sin(a)))
+        local GRIP_THICK, GRIP_GAP, GRIP_BEND, GRIP_ARM = 6, 8, 10, 32  -- толщина, зазор до окна, радиус изгиба, длина плеча
+        local GRIP_HOVER_EXTRA, GRIP_GLOW_EXTRA, GRIP_HIT = 3, 10, 10    -- утолщение при наведении, ширина свечения, запас зоны нажатия
+        local GRIP_SPEED = 380                                           -- px/с при переезде между углами
+
+        local grip = Instance.new("Frame")
+        grip.Name = "ResizeGrip"
+        grip.BackgroundTransparency = 1
+        grip.BorderSizePixel = 0
+        grip.Size = UDim2.new(1, 0, 1, 0)
+        grip.ZIndex = 5
+        grip.Visible = false
+        grip.Parent = frame
+
+        local function newPiece(z)
+            local f = Instance.new("Frame")
+            f.AnchorPoint = Vector2.new(0.5, 0.5)
+            f.BackgroundTransparency = 1
+            f.BorderSizePixel = 0
+            f.Visible = false
+            f.ZIndex = z
+            f.Parent = grip
+            return f
         end
-        table.insert(gripPoints, Vector2.new(-GRIP_ARM, -o))
-    end
 
-    local gripParts = {}
-    for i = 1, #gripPoints - 1 do
-        local p0, p1 = gripPoints[i], gripPoints[i + 1]
-        local d = p1 - p0
-        local vis = Instance.new("Frame")
-        vis.Name = "Seg" .. i
-        vis.AnchorPoint = Vector2.new(0.5, 0.5)
-        vis.Size = UDim2.fromOffset(d.Magnitude + 1, GRIP_THICK)
-        vis.BackgroundColor3 = accentColor()
-        vis.BackgroundTransparency = 1
-        vis.BorderSizePixel = 0
-        vis.ZIndex = 6
-        vis.Parent = grip
-
-        local hit = Instance.new("Frame")
-        hit.Name = "Hit" .. i
-        hit.AnchorPoint = Vector2.new(0.5, 0.5)
-        hit.Size = UDim2.fromOffset(d.Magnitude + 1 + GRIP_HIT, GRIP_THICK + GRIP_HIT)
-        hit.BackgroundTransparency = 1
-        hit.BorderSizePixel = 0
-        hit.Active = true
-        hit.ZIndex = 7
-        hit.Parent = grip
-
-        table.insert(gripParts, {
-            vis = vis, hit = hit,
-            center = (p0 + p1) * 0.5,
-            angle = math.deg(math.atan2(d.Y, d.X)),
-        })
-    end
-
-    -- Круглые концы скобки
-    local gripCaps = {}
-    for _, pt in ipairs({ gripPoints[1], gripPoints[#gripPoints] }) do
-        local cap = Instance.new("Frame")
-        cap.Name = "Cap"
-        cap.AnchorPoint = Vector2.new(0.5, 0.5)
-        cap.Size = UDim2.fromOffset(GRIP_THICK, GRIP_THICK)
-        cap.BackgroundColor3 = accentColor()
-        cap.BackgroundTransparency = 1
-        cap.BorderSizePixel = 0
-        cap.ZIndex = 6
-        cap.Parent = grip
-        local cc = Instance.new("UICorner")
-        cc.CornerRadius = UDim.new(1, 0)
-        cc.Parent = cap
-        table.insert(gripCaps, { frame = cap, point = pt })
-    end
-
-    local function setGripColor(c)
-        for _, part in ipairs(gripParts) do part.vis.BackgroundColor3 = c end
-        for _, cap in ipairs(gripCaps) do cap.frame.BackgroundColor3 = c end
-    end
-
-    -- Углы по часовой стрелке (в порядке обхода периметра): фаза 0, 1, 2, 3.
-    -- Скобка в фазе p повёрнута на 90 * p градусов; между углами положение интерполируется.
-    local GRIP_CORNER_ORDER = { "bottom-right", "bottom-left", "top-left", "top-right" }
-    local GRIP_CORNER_DATA = {
-        { sx = 1, sy = 1, ox = GRIP_GAP, oy = GRIP_GAP },
-        { sx = 0, sy = 1, ox = -GRIP_GAP, oy = GRIP_GAP },
-        { sx = 0, sy = 0, ox = -GRIP_GAP, oy = -GRIP_GAP },
-        { sx = 1, sy = 0, ox = GRIP_GAP, oy = -GRIP_GAP },
-    }
-    local function cornerPhase(name)
-        for i, n in ipairs(GRIP_CORNER_ORDER) do
-            if n == name then return i - 1 end
-        end
-        return 0
-    end
-    local gripPhase = cornerPhase(customSize.corner)
-    local gripAnim
-
-    local function layoutGrip()
-        local base = math.floor(gripPhase)
-        local u = gripPhase - base
-        local a = GRIP_CORNER_DATA[base % 4 + 1]
-        local b = GRIP_CORNER_DATA[(base + 1) % 4 + 1]
-        local sx = a.sx + (b.sx - a.sx) * u
-        local sy = a.sy + (b.sy - a.sy) * u
-        local ox = a.ox + (b.ox - a.ox) * u
-        local oy = a.oy + (b.oy - a.oy) * u
-        local deg = 90 * gripPhase
-        local rad = math.rad(deg)
-        local cs, sn = math.cos(rad), math.sin(rad)
-        local function rot(v)
-            return Vector2.new(v.X * cs - v.Y * sn, v.X * sn + v.Y * cs)
-        end
-        for _, part in ipairs(gripParts) do
-            local c = rot(part.center)
-            local pos = UDim2.new(sx, ox + c.X, sy, oy + c.Y)
-            local rotation = part.angle + deg
-            part.vis.Position = pos
-            part.vis.Rotation = rotation
-            part.hit.Position = pos
-            part.hit.Rotation = rotation
-        end
-        for _, cap in ipairs(gripCaps) do
-            local c = rot(cap.point)
-            cap.frame.Position = UDim2.new(sx, ox + c.X, sy, oy + c.Y)
-        end
-    end
-
-    -- Ставит скобку в угол customSize.corner. animate = true: плавно едет по кратчайшему пути по периметру.
-    local function applyGripLayout(animate)
-        local target = cornerPhase(customSize.corner)
-        local delta = (target - gripPhase) % 4
-        if delta > 2 then delta = delta - 4 end
-        if gripAnim then gripAnim:Disconnect() gripAnim = nil end
-        if not animate or not grip.Visible or math.abs(delta) < 1e-3 then
-            gripPhase = gripPhase + delta
-            layoutGrip()
-            return
-        end
-        local startPhase, t0 = gripPhase, os.clock()
-        local dur = 0.3 + 0.25 * math.abs(delta)
-        local conn
-        conn = RunService.RenderStepped:Connect(function()
-            local alpha = math.clamp((os.clock() - t0) / dur, 0, 1)
-            local eased = alpha < 0.5 and 2 * alpha * alpha or 1 - ((-2 * alpha + 2) ^ 2) / 2
-            gripPhase = startPhase + delta * eased
-            layoutGrip()
-            if alpha >= 1 then
-                conn:Disconnect()
-                if gripAnim == conn then gripAnim = nil end
+        -- Слой линии: пул прямых кусков, четвертей колец, коротких отрезков (для частичного изгиба) и концов
+        local function makeLayer(z, interactive)
+            local L = { lines = {}, hits = {}, segs = {}, caps = {}, rings = {}, interactive = {} }
+            for i = 1, 6 do
+                L.lines[i] = newPiece(z)
+                if interactive then
+                    local h = newPiece(z + 1)
+                    h.Active = true
+                    L.hits[i] = h
+                    table.insert(L.interactive, h)
+                end
             end
-        end)
-        gripAnim = conn
-    end
-    applyGripLayout(false)
+            for i = 1, 28 do L.segs[i] = newPiece(z) end
+            for i = 1, 2 do
+                local c = newPiece(z)
+                local cc = Instance.new("UICorner")
+                cc.CornerRadius = UDim.new(1, 0)
+                cc.Parent = c
+                L.caps[i] = c
+            end
+            for i = 1, 4 do
+                local box = newPiece(z)
+                box.AnchorPoint = Vector2.new(0, 0)
+                box.ClipsDescendants = true
+                if interactive then
+                    box.Active = true
+                    table.insert(L.interactive, box)
+                end
+                local circle = Instance.new("Frame")
+                circle.AnchorPoint = Vector2.new(0.5, 0.5)
+                circle.BackgroundTransparency = 1
+                circle.BorderSizePixel = 0
+                circle.ZIndex = z
+                circle.Parent = box
+                local cr = Instance.new("UICorner")
+                cr.CornerRadius = UDim.new(1, 0)
+                cr.Parent = circle
+                local st = Instance.new("UIStroke")
+                st.Parent = circle
+                L.rings[i] = { box = box, circle = circle, stroke = st }
+            end
+            return L
+        end
 
-    local gripToken = 0
-    refreshGrip = function(animate)
-        local show = customSize.enabled and not collapsed
-        gripToken = gripToken + 1
-        local my = gripToken
-        if show then grip.Visible = true end
-        local t = show and 0.1 or 1
-        for _, part in ipairs(gripParts) do
-            tween(part.vis, quickInfo, { BackgroundTransparency = t }, not animate)
+        local gripMain = makeLayer(6, true)
+        local gripGlow = makeLayer(4, false)
+
+        local function hideLayer(L)
+            for _, f in ipairs(L.lines) do f.Visible = false end
+            for _, f in ipairs(L.hits) do f.Visible = false end
+            for _, f in ipairs(L.segs) do f.Visible = false end
+            for _, f in ipairs(L.caps) do f.Visible = false end
+            for _, r in ipairs(L.rings) do r.box.Visible = false end
         end
-        for _, cap in ipairs(gripCaps) do
-            tween(cap.frame, quickInfo, { BackgroundTransparency = t }, not animate)
+
+        -- Контур вокруг окна по часовой стрелке (в px относительно окна).
+        -- Секции: нижняя сторона (влево), угол BL, левая (вверх), угол TL, верхняя (вправо), угол TR, правая (вниз), угол BR.
+        local function buildPath()
+            local W, H = frame.Size.X.Offset, frame.Size.Y.Offset
+            local d = GRIP_GAP + GRIP_THICK / 2
+            local R = math.max(math.min(GRIP_BEND, (W + 2 * d) / 2, (H + 2 * d) / 2), 1)
+            local left, right, top, bottom = -d, W + d, -d, H + d
+            local secs, s = {}, 0
+            local function line(x0, y0, x1, y1)
+                local len = math.sqrt((x1 - x0) ^ 2 + (y1 - y0) ^ 2)
+                table.insert(secs, { kind = "line", x0 = x0, y0 = y0, x1 = x1, y1 = y1, s0 = s, len = len, horizontal = (y0 == y1) })
+                s = s + len
+            end
+            local function arc(cx, cy, a0, a1)
+                local len = R * math.abs(a1 - a0)
+                table.insert(secs, { kind = "arc", cx = cx, cy = cy, R = R, a0 = a0, a1 = a1, s0 = s, len = len })
+                s = s + len
+            end
+            local pi = math.pi
+            line(right - R, bottom, left + R, bottom)
+            arc(left + R, bottom - R, pi / 2, pi)
+            line(left, bottom - R, left, top + R)
+            arc(left + R, top + R, pi, 3 * pi / 2)
+            line(left + R, top, right - R, top)
+            arc(right - R, top + R, 3 * pi / 2, 2 * pi)
+            line(right, top + R, right, bottom - R)
+            arc(right - R, bottom - R, 0, pi / 2)
+            local cornerS = {
+                ["bottom-left"] = secs[2].s0 + secs[2].len / 2,
+                ["top-left"] = secs[4].s0 + secs[4].len / 2,
+                ["top-right"] = secs[6].s0 + secs[6].len / 2,
+                ["bottom-right"] = secs[8].s0 + secs[8].len / 2,
+            }
+            return { secs = secs, P = s, cornerS = cornerS }
         end
-        if not show then
-            if not animate then
-                grip.Visible = false
+
+        local function secPoint(sec, t)
+            if sec.kind == "line" then
+                local u = sec.len > 0 and t / sec.len or 0
+                return Vector2.new(sec.x0 + (sec.x1 - sec.x0) * u, sec.y0 + (sec.y1 - sec.y0) * u)
+            end
+            local th = sec.a0 + (sec.a1 - sec.a0) * (t / sec.len)
+            return Vector2.new(sec.cx + sec.R * math.cos(th), sec.cy + sec.R * math.sin(th))
+        end
+
+        local function pointAt(path, s)
+            s = s % path.P
+            for _, sec in ipairs(path.secs) do
+                if s >= sec.s0 and s <= sec.s0 + sec.len then
+                    return secPoint(sec, s - sec.s0)
+                end
+            end
+            return Vector2.new(0, 0)
+        end
+
+        local SHIFTS = { -1, 0, 1 }
+
+        -- Рисует участок контура [a, b] (по длине пути) толщиной T
+        local function drawLayer(L, path, a, b, T, color, transparency)
+            hideLayer(L)
+            if transparency >= 0.999 then return end
+            local nLine, nRing, nSeg = 0, 0, 0
+            local P = path.P
+            for _, sec in ipairs(path.secs) do
+                if sec.len > 1e-4 then
+                    for _, mult in ipairs(SHIFTS) do
+                        local base = sec.s0 + mult * P
+                        local lo = math.max(a, base)
+                        local hi = math.min(b, base + sec.len)
+                        if hi - lo > 1e-4 then
+                            local t0, t1 = lo - base, hi - base
+                            if sec.kind == "line" then
+                                if nLine < #L.lines then
+                                    nLine = nLine + 1
+                                    local p0, p1 = secPoint(sec, t0), secPoint(sec, t1)
+                                    local mid = (p0 + p1) * 0.5
+                                    local f = L.lines[nLine]
+                                    local w, h
+                                    if sec.horizontal then
+                                        w, h = math.abs(p1.X - p0.X) + 1, T
+                                    else
+                                        w, h = T, math.abs(p1.Y - p0.Y) + 1
+                                    end
+                                    f.Position = UDim2.fromOffset(mid.X, mid.Y)
+                                    f.Size = UDim2.fromOffset(w, h)
+                                    f.BackgroundColor3 = color
+                                    f.BackgroundTransparency = transparency
+                                    f.Visible = true
+                                    local hit = L.hits[nLine]
+                                    if hit then
+                                        hit.Position = f.Position
+                                        hit.Size = UDim2.fromOffset(w + GRIP_HIT, h + GRIP_HIT)
+                                        hit.Visible = true
+                                    end
+                                end
+                            else
+                                local full = t0 <= 1e-3 and t1 >= sec.len - 1e-3
+                                if full and nRing < #L.rings then
+                                    -- изгиб целиком: настоящая четверть кольца
+                                    nRing = nRing + 1
+                                    local r = L.rings[nRing]
+                                    local am = (sec.a0 + sec.a1) * 0.5
+                                    local qx = math.cos(am) > 0 and 1 or -1
+                                    local qy = math.sin(am) > 0 and 1 or -1
+                                    local Ro = sec.R + T / 2
+                                    r.box.Position = UDim2.fromOffset(qx > 0 and sec.cx or sec.cx - Ro, qy > 0 and sec.cy or sec.cy - Ro)
+                                    r.box.Size = UDim2.fromOffset(Ro, Ro)
+                                    local inner = math.max(sec.R - T / 2, 0.5)
+                                    r.circle.Position = UDim2.fromOffset(qx > 0 and 0 or Ro, qy > 0 and 0 or Ro)
+                                    r.circle.Size = UDim2.fromOffset(inner * 2, inner * 2)
+                                    r.stroke.Thickness = T
+                                    r.stroke.Color = color
+                                    r.stroke.Transparency = transparency
+                                    r.box.Visible = true
+                                else
+                                    -- конец линии внутри изгиба (во время переезда): частичная дуга из коротких отрезков
+                                    local th0 = sec.a0 + (sec.a1 - sec.a0) * (t0 / sec.len)
+                                    local th1 = sec.a0 + (sec.a1 - sec.a0) * (t1 / sec.len)
+                                    local steps = math.max(2, math.ceil(math.abs(th1 - th0) / math.rad(7)))
+                                    local prev = Vector2.new(sec.cx + sec.R * math.cos(th0), sec.cy + sec.R * math.sin(th0))
+                                    for i = 1, steps do
+                                        local th = th0 + (th1 - th0) * i / steps
+                                        local cur = Vector2.new(sec.cx + sec.R * math.cos(th), sec.cy + sec.R * math.sin(th))
+                                        if nSeg < #L.segs then
+                                            nSeg = nSeg + 1
+                                            local dv = cur - prev
+                                            local mid = (prev + cur) * 0.5
+                                            local f = L.segs[nSeg]
+                                            f.Position = UDim2.fromOffset(mid.X, mid.Y)
+                                            f.Size = UDim2.fromOffset(dv.Magnitude + 1.2, T)
+                                            f.Rotation = math.deg(math.atan2(dv.Y, dv.X))
+                                            f.BackgroundColor3 = color
+                                            f.BackgroundTransparency = transparency
+                                            f.Visible = true
+                                        end
+                                        prev = cur
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            -- круглые концы линии
+            local ends = { pointAt(path, a), pointAt(path, b) }
+            for i, pt in ipairs(ends) do
+                local c = L.caps[i]
+                c.Position = UDim2.fromOffset(pt.X, pt.Y)
+                c.Size = UDim2.fromOffset(T, T)
+                c.BackgroundColor3 = color
+                c.BackgroundTransparency = transparency
+                c.Visible = true
+            end
+        end
+
+        local gripCorner = customSize.corner   -- угол, где линия стоит (или откуда едет)
+        local gripAnim = nil                   -- переезд: {from, to, dir, t0, dur}
+        local gripVis, gripVisTarget = 0, 0    -- появление / исчезновение
+        local gripHover, hoverCount = 0, 0     -- "схватился": наведение или удержание
+
+        local function renderGrip()
+            local path = buildPath()
+            local s
+            if gripAnim then
+                local alpha = math.clamp((os.clock() - gripAnim.t0) / gripAnim.dur, 0, 1)
+                local eased = alpha < 0.5 and 2 * alpha * alpha or 1 - ((-2 * alpha + 2) ^ 2) / 2
+                local sA, sB = path.cornerS[gripAnim.from], path.cornerS[gripAnim.to]
+                local dist
+                if gripAnim.dir > 0 then
+                    dist = (sB - sA) % path.P
+                else
+                    dist = (sA - sB) % path.P
+                end
+                s = sA + gripAnim.dir * dist * eased
+                if alpha >= 1 then
+                    gripCorner = gripAnim.to
+                    gripAnim = nil
+                    s = sB
+                end
             else
-                task.delay(0.2, function()
-                    if my == gripToken then grip.Visible = false end
-                end)
+                s = path.cornerS[gripCorner]
             end
+            s = s % path.P
+            local T = GRIP_THICK + GRIP_HOVER_EXTRA * gripHover
+            local base = accentColor()
+            drawLayer(gripMain, path, s - GRIP_ARM, s + GRIP_ARM, T, base:Lerp(WHITE, 0.35 * gripHover), 1 - 0.9 * gripVis)
+            drawLayer(gripGlow, path, s - GRIP_ARM, s + GRIP_ARM, T + GRIP_GLOW_EXTRA, base:Lerp(WHITE, 0.2), 1 - 0.4 * gripVis * gripHover)
+        end
+
+        local function stopGrip()
+            gripVis = 0
+            hoverCount = 0
+            grip.Visible = false
+            hideLayer(gripMain)
+            hideLayer(gripGlow)
+            if gripState.conn then
+                gripState.conn:Disconnect()
+                gripState.conn = nil
+            end
+        end
+
+        local function approach(cur, target, step)
+            if cur < target then return math.min(target, cur + step) end
+            return math.max(target, cur - step)
+        end
+
+        local function stepGrip(dt)
+            local need = gripState.dirty or gripAnim ~= nil
+            local hoverTarget = (hoverCount > 0 or resizing) and 1 or 0
+            if gripHover ~= hoverTarget then
+                gripHover = approach(gripHover, hoverTarget, dt / 0.12)
+                need = true
+            end
+            if gripVis ~= gripVisTarget then
+                gripVis = approach(gripVis, gripVisTarget, dt / 0.18)
+                need = true
+            end
+            if need then
+                gripState.dirty = false
+                renderGrip()
+            end
+            if gripVisTarget == 0 and gripVis <= 0 then stopGrip() end
+        end
+
+        -- Ставит линию в угол customSize.corner. animate = true: линия едет змейкой по кратчайшему пути вдоль контура.
+        gripState.apply = function(animate)
+            if gripAnim then
+                gripCorner = gripAnim.to
+                gripAnim = nil
+            end
+            local target = customSize.corner
+            if target == gripCorner then
+                gripState.dirty = true
+                return
+            end
+            if animate and grip.Visible then
+                local path = buildPath()
+                local sA, sB = path.cornerS[gripCorner], path.cornerS[target]
+                local cw = (sB - sA) % path.P
+                local ccw = path.P - cw
+                local dir, dist = 1, cw
+                if ccw < cw then dir, dist = -1, ccw end
+                gripAnim = { from = gripCorner, to = target, dir = dir, t0 = os.clock(), dur = 0.25 + dist / GRIP_SPEED }
+            else
+                gripCorner = target
+            end
+            gripState.dirty = true
+        end
+
+        refreshGrip = function(animate)
+            local show = customSize.enabled and not collapsed
+            gripVisTarget = show and 1 or 0
+            gripState.dirty = true
+            if show then
+                grip.Visible = true
+                if not animate then gripVis = 1 end
+                if not gripState.conn then
+                    gripState.conn = RunService.RenderStepped:Connect(stepGrip)
+                end
+                if not animate then renderGrip() end
+            elseif not animate then
+                stopGrip()
+            end
+        end
+
+        connect(frame:GetPropertyChangedSignal("Size"), function() gripState.dirty = true end)
+
+        for _, f in ipairs(gripMain.interactive) do
+            connect(f.MouseEnter, function() hoverCount = hoverCount + 1 end)
+            connect(f.MouseLeave, function() hoverCount = math.max(0, hoverCount - 1) end)
+            table.insert(gripState.interactive, f)
         end
     end
     refreshGrip(false)
@@ -1551,8 +1734,8 @@ function createInfoGui(config)
         rsPos = Vector2.new(frame.Position.X.Offset, frame.Position.Y.Offset)
         rsScale = Vector2.new(frame.Position.X.Scale, frame.Position.Y.Scale)
     end
-    for _, part in ipairs(gripParts) do
-        connect(part.hit.InputBegan, startGripResize)
+    for _, f in ipairs(gripState.interactive) do
+        connect(f.InputBegan, startGripResize)
     end
 
     -- Движение ловим глобально, чтобы не терять его за пределами окна
@@ -1708,7 +1891,7 @@ function createInfoGui(config)
             customSize.corner = cn
             applyModeFlags()
             setAnchorKeepTL(anchorX, anchorY)
-            applyGripLayout(true)
+            gripState.apply(true)
             refreshGrip(true)
             updateFrameSize(true)
         end
@@ -1840,7 +2023,7 @@ function createInfoGui(config)
             local ac = accentColor()
             tween(accent, tweenInfo, { BackgroundColor3 = ac })
             tween(accentGlow, tweenInfo, { Color = ac })
-            setGripColor(ac)
+            gripState.dirty = true
             if not pick(scrollbarCfg, "color", "Color") then
                 tween(scrolling, tweenInfo, { ScrollBarImageColor3 = ac })
             end
@@ -1936,7 +2119,7 @@ function createInfoGui(config)
 
     function api:Remove()
         if activeTween then activeTween:Cancel() activeTween = nil end
-        if gripAnim then gripAnim:Disconnect() gripAnim = nil end
+        if gripState.conn then gripState.conn:Disconnect() gripState.conn = nil end
         for _, c in ipairs(connections) do c:Disconnect() end
         connections = {}
         if screen then screen:Destroy() screen = nil end
