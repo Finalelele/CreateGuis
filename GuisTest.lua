@@ -1596,11 +1596,18 @@ function createInfoGui(config)
             end
             s = s % path.P
 
-            local outline = math.max(tonumber(pick(borderCfg, "thickness", "Thickness")) or 1, 1) * gripVis
-            local T = (GRIP_THICK + GRIP_HOVER_EXTRA * gripHover) * gripVis
+            -- Толщины целые: при дробных значениях края заливки и обводки привязываются к пикселям
+            -- независимо, и обводка получается неравномерной. Цвет обводки не меняется при наведении.
+            local T = math.floor((GRIP_THICK + GRIP_HOVER_EXTRA * gripHover) * gripVis + 0.5)
+            if T < 1 then
+                hideLayer(gripEdge)
+                hideLayer(gripMain)
+                return
+            end
+            local outline = math.max(1, math.floor((tonumber(pick(borderCfg, "thickness", "Thickness")) or 1) + 0.5))
             local fill = GRIP_FILL_ACCENT and accentColor() or cBg()
             fill = fill:Lerp(WHITE, 0.15 * gripHover)
-            local edge = cBorder():Lerp(accentColor(), 0.7 * gripHover)
+            local edge = cBorder()
             drawLayer(gripEdge, path, s - GRIP_ARM, s + GRIP_ARM, T + 2 * outline, edge)
             drawLayer(gripMain, path, s - GRIP_ARM, s + GRIP_ARM, T, fill)
         end
