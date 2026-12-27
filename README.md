@@ -15,7 +15,7 @@ Customizable, animated windows for Roblox: **Info Gui** (draggable window with l
 > - Every key accepts both `PascalCase` and `camelCase` (`Title` / `title`, `AutoSize` / `autoSize`, `enabled` / `Enabled`).
 > - Parameters shown as `a|b|c` mean you have to pick one of the listed values.
 > - Windows are shown and hidden with `SetParameter({Visible = true|false})`. There is no `:Visible()` method.
-> - `SavePos` and `:SetParameter({SavePos = ...})` use executor file functions (`isfile`, `readfile`, `writefile`, `delfile`). The data is stored in `FinaleleleGuiPositions.json`.
+> - `SavePos` and `:SetParameter({SavePos = ...})` use executor file functions (`isfile`, `readfile`, `writefile`, `delfile`). The data is stored in `FinaleScrGuiPositions.json`.
 
 ## Loading
 
@@ -89,6 +89,7 @@ SavePos = {
 }
 
 Lines        = { line, line, ... }          (see "Line parameters" below)
+Defaults     = { ... }                      (values new lines start with, see "Defaults for lines")
 CustomWindow = { ... }                      (colors / style, see "CustomWindow styling and presets")
 ```
 
@@ -113,8 +114,44 @@ With `CustomSize.enabled = true` a thin line bent by 90 degrees (an "⌟" shape)
 - Turning CustomSize on in an open window keeps the size the window has at that moment, including a size chosen by AutoSize. If the window is collapsed, its last expanded size is used.
 - The window's anchor is set to the top-left corner. Position values are top-left offsets.
 - The grip is hidden while the window is collapsed. Resizing is not possible while collapsed.
-- The grip is filled with the `Background` color and outlined with the `Border` color of `CustomWindow` (a thin line, like the window border). When you hover or hold it, it gets wider and a bit brighter; the outline keeps its color.
+- The grip looks like a piece of the window: the same background color, the same vertical gradient and the same thin outline (colors come from `Background` and `Border` of `CustomWindow`, sampled at the height where each part of the line is). When you hover or hold it, it only gets wider.
 - The size is saved with `SavePos` (when CustomSize is on) and restored on the next creation.
+
+### Defaults for lines
+
+`Defaults` sets the values every NEW line starts with, so you do not have to repeat them in each line. A value written in the line itself always wins over `Defaults`. Lines that already exist are not changed.
+
+```lua
+local InfoGui = Guis.createInfoGui({
+	Title = "Example",
+	Defaults = {
+		outlineColor = Color3.fromRGB(0, 0, 0),  -- text outline color of new lines
+		outlineSize = 1,                          -- text outline thickness of new lines
+		imageOn = 131404694292521,                -- knob image of new toggles while ON
+	},
+	Lines = {
+		{id = "a", text = {text = "black outline by default"}},
+		{id = "b", text = {text = "own outline", outlineSize = 3}},                 -- own value wins
+		{id = "c", text = {text = "toggle"}, toggle = {value = false}},             -- also gets imageOn
+	},
+})
+```
+
+Keys on the first level of `Defaults`:
+
+```lua
+-- text of the line:
+color, font, outlineColor, outlineSize
+-- toggle of the line (used only by lines that have a toggle = {...}):
+imageOn, imageOff, enabledColor, disabledColor, side
+-- explicit tables, when a key name is ambiguous (outlineColor of the toggle track, for example):
+text   = {color = ..., font = ..., outlineColor = ..., outlineSize = ...}
+toggle = {imageOn = ..., imageOff = ..., enabledColor = ..., disabledColor = ..., outlineColor = ..., side = ...}
+```
+
+`outlineColor` and `outlineSize` on the first level belong to the TEXT. Use `toggle = {outlineColor = ...}` for the toggle track.
+
+Change the defaults any time with `InfoGui:SetParameter({Defaults = {...}})`. Only the given keys change, and `false` removes the default of a key: `InfoGui:SetParameter({Defaults = {outlineSize = false}})`.
 
 ### Line parameters
 
@@ -245,7 +282,6 @@ InfoGui:SetAutoSize({WindowEdgeWithSize = true|false})
 
 ```lua
 InfoGui:IsVisible()        -- returns true|false
-InfoGui:Collapse(true|false)  -- collapse / expand (same as SetParameter({Collapsed = ...}))
 InfoGui:Toggle()           -- switch between collapsed and expanded
 InfoGui:IsCollapsed()      -- returns true|false
 InfoGui:SetCustomWindow({...})    -- change style on the fly (smooth color transitions), see CustomWindow section
@@ -308,6 +344,9 @@ ConstantSize = true|false  or  {            (text scales with distance, so it st
 }
 
 Lines        = { line, line, ... }          (see below)
+Defaults     = { ... }                      (values new lines start with: color, font, outlineColor, outlineSize;
+                                             a value written in the line wins; change later with :SetParameter({Defaults = {...}}),
+                                             false removes the default of a key)
 CustomWindow = { ... }                      (see "CustomWindow styling and presets")
 ```
 
@@ -440,6 +479,13 @@ VisibleZone  = true|false  or  {            (zone drawn around the target, see "
 }
 
 Targets      = { target, target, ... }      (see below)
+Defaults     = {                            (values targets start with when they do not set them)
+	color   = Color3                        (point and label color)
+	size    = number                        (point size in pixels)
+	visible = true|false                    (show the point)
+	text    = string                        (label)
+}                                           (a value written in the target wins; change later with :SetParameter({Defaults = {...}}),
+                                             false removes the default of color, size or text)
 CustomWindow = { ... }                      (see "CustomWindow styling and presets")
 ```
 
