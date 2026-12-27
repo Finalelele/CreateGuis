@@ -146,7 +146,7 @@ end
 --====================================================================
 --  createInfoGui
 --====================================================================
-local SAVE_FILE = "FinaleleleGuiPositions.json"
+local SAVE_FILE = "FinaleScrGuiPositions.json"
 local SaveHttp = game:GetService("HttpService")
 
 -- Всегда читаем файл с диска (а не из памяти окна), чтобы не потерять записи других окон
@@ -168,6 +168,47 @@ local function writeSaveEntry(id, entry)
     local ok, encoded = pcall(function() return SaveHttp:JSONEncode(data) end)
     if not ok then return false end
     return (pcall(writefile, SAVE_FILE, encoded))
+end
+
+-- Defaults для строк (InfoGui, InfoText): значения, с которыми появляются НОВЫЕ строки.
+-- Плоские ключи текста: color, font, outlineColor, outlineSize.
+-- Плоские ключи тоггла: imageOn, imageOff, enabledColor, disabledColor, side.
+-- Таблицы text = {...} и toggle = {...} задают поля явно (так можно задать outlineColor самого тоггла).
+-- Значение false убирает значение по умолчанию для ключа.
+local function mergeLineDefaults(defs, src)
+    if type(src) ~= "table" then return end
+    local function put(dst, key, v)
+        if v == nil then return end
+        if v == false then dst[key] = nil else dst[key] = v end
+    end
+    put(defs.text, "color", pick(src, "color", "Color"))
+    put(defs.text, "font", pick(src, "font", "Font"))
+    put(defs.text, "outlineColor", pick(src, "outlineColor", "OutlineColor"))
+    put(defs.text, "outlineSize", pick(src, "outlineSize", "OutlineSize"))
+    put(defs.toggle, "imageOn", pick(src, "imageOn", "ImageOn"))
+    put(defs.toggle, "imageOff", pick(src, "imageOff", "ImageOff"))
+    put(defs.toggle, "enabledColor", pick(src, "enabledColor", "EnabledColor"))
+    put(defs.toggle, "disabledColor", pick(src, "disabledColor", "DisabledColor"))
+    put(defs.toggle, "side", pick(src, "side", "Side"))
+    local t = pick(src, "text", "Text")
+    if type(t) == "table" then
+        for k, v in pairs(t) do put(defs.text, k, v) end
+    end
+    local tg = pick(src, "toggle", "Toggle")
+    if type(tg) == "table" then
+        for k, v in pairs(tg) do put(defs.toggle, k, v) end
+    end
+end
+
+-- Defaults для целей радара: color, size, visible, text
+local function mergeTargetDefaults(defs, src)
+    if type(src) ~= "table" then return end
+    for _, key in ipairs({ "color", "size", "visible", "text" }) do
+        local v = pick(src, key, key:sub(1, 1):upper() .. key:sub(2))
+        if v ~= nil then
+            if v == false and key ~= "visible" then defs[key] = nil else defs[key] = v end
+        end
+    end
 end
 
 -- Приводит картинку к виду rbxassetid://id.
@@ -346,6 +387,9 @@ function createInfoGui(config)
     if customSize.enabled and savedState and type(savedState.w) == "number" and type(savedState.h) == "number" then
         size = UDim2.fromOffset(savedState.w, savedState.h)
     end
+
+    local lineDefaults = { text = {}, toggle = {} }
+    mergeLineDefaults(lineDefaults, pick(config, "Defaults", "defaults"))
 
     local headerHeight  = 32
     local bottomPadding = 3
@@ -1043,6 +1087,10 @@ function createInfoGui(config)
                 toggle = nil,
                 order = nil, created = creationCounter,
             }
+            -- Defaults для новой строки (поля из data применятся ниже поверх них)
+            local fresh = lineData[id]
+            for k, v in pairs(lineDefaults.text) do fresh.text[k] = v end
+            if data.toggle ~= nil then mergeToggle(fresh, lineDefaults.toggle) end
         end
 
         local saved = lineData[id]
@@ -1298,7 +1346,8 @@ function createInfoGui(config)
     task.defer(keepOnScreen)
 
     -- Ручка CustomSize: цельная линия, согнутая на 90°, висит снаружи окна ("⌟" в углу).
-    -- Заливка цвета фона окна, тонкая обводка цвета рамки окна.
+    -- Выглядит как кусочек окна: цвет фона, градиент и обводка берутся по той же формуле, что у окна,
+    -- в точке, где находится каждый кусок линии.
     -- Линия едет вдоль контура окна как змейка: на прямых участках вытягивается, на углах гнётся.
     -- Контур это скруглённый прямоугольник вокруг окна из 8 секций (4 стороны и 4 угла).
     -- У каждой секции свои постоянные куски: прямая сторона это Frame, угол это четверть кольца
@@ -1310,7 +1359,6 @@ function createInfoGui(config)
         local GRIP_THICK, GRIP_GAP, GRIP_BEND, GRIP_ARM = 6, 8, 10, 32  -- толщина, зазор до окна, радиус изгиба, длина плеча
         local GRIP_HOVER_EXTRA, GRIP_HIT, GRIP_EXT = 3, 10, 1            -- утолщение при наведении, запас зоны нажатия, нахлёст стыков
         local GRIP_SPEED = 380                                           -- px/с при переезде между углами
-        local GRIP_FILL_ACCENT = false                                   -- true: заливка акцентным цветом вместо цвета фона
 
         local grip = Instance.new("Frame")
         grip.Name = "ResizeGrip"
@@ -1321,7 +1369,8 @@ function createInfoGui(config)
         grip.Visible = false
         grip.Parent = frame
 
-        local function newPiece(z)
+        -- Кусок линии; gradient = true добавляет UIGradient (цвет считается по высоте куска)
+        local function newPiece(z, gradient)
             local f = Instance.new("Frame")
             f.AnchorPoint = Vector2.new(0.5, 0.5)
             f.BackgroundTransparency = 1
@@ -1329,19 +1378,30 @@ function createInfoGui(config)
             f.Visible = false
             f.ZIndex = z
             f.Parent = grip
-            return f
+            local g = nil
+            if gradient then
+                g = Instance.new("UIGradient")
+                g.Rotation = 90
+                g.Parent = f
+            end
+            return f, g
         end
 
         local function setVis(f, v)
             if f.Visible ~= v then f.Visible = v end
         end
 
+        local function setGrad(g, c0, c1)
+            g.Color = ColorSequence.new(c0, c1)
+        end
+
         -- Слой линии: для каждой из 8 секций контура свой набор кусков
         local function makeLayer(z, interactive)
-            local L = { secs = {}, caps = {}, interactive = {} }
+            local L = { secs = {}, caps = {}, capGrads = {}, interactive = {} }
             for i = 1, 8 do
                 if i % 2 == 1 then
-                    local piece = { kind = "line", rect = newPiece(z) }
+                    local rect, grad = newPiece(z, true)
+                    local piece = { kind = "line", rect = rect, grad = grad }
                     if interactive then
                         local hit = newPiece(z + 1)
                         hit.Active = true
@@ -1368,17 +1428,26 @@ function createInfoGui(config)
                     cr.Parent = circle
                     local stroke = Instance.new("UIStroke")
                     stroke.Parent = circle
-                    local segs = {}
-                    for k = 1, 14 do segs[k] = newPiece(z) end
-                    L.secs[i] = { kind = "arc", box = box, circle = circle, stroke = stroke, segs = segs, segCount = 0 }
+                    local sgrad = Instance.new("UIGradient")
+                    sgrad.Rotation = 90
+                    sgrad.Parent = stroke
+                    local segs, segGrads = {}, {}
+                    for k = 1, 14 do
+                        segs[k], segGrads[k] = newPiece(z, true)
+                    end
+                    L.secs[i] = {
+                        kind = "arc", box = box, circle = circle, stroke = stroke, sgrad = sgrad,
+                        segs = segs, segGrads = segGrads, segCount = 0,
+                    }
                 end
             end
             for i = 1, 2 do
-                local c = newPiece(z)
+                local c, cg = newPiece(z, true)
                 local cc = Instance.new("UICorner")
                 cc.CornerRadius = UDim.new(1, 0)
                 cc.Parent = c
                 L.caps[i] = c
+                L.capGrads[i] = cg
             end
             return L
         end
@@ -1398,6 +1467,26 @@ function createInfoGui(config)
                 end
             end
             for _, c in ipairs(L.caps) do setVis(c, false) end
+        end
+
+        -- Цвет заливки окна на высоте y (px от верха окна): фон, вертикальный градиент и блик, как у тела окна
+        local function fillAt(y)
+            local H = math.max(frame.Size.Y.Offset, 1)
+            local f = math.clamp(y / H, 0, 1)
+            local v = math.clamp(1 - 0.30 * depth, 0, 1)
+            local m = 1 + (v - 1) * f
+            local c = cBg()
+            local base = Color3.new(c.R * m, c.G * m, c.B * m)
+            local sheen = math.clamp(0.12 * depth, 0, 1) * math.max(1 - f / 0.5, 0)
+            return base:Lerp(WHITE, sheen)
+        end
+
+        -- Цвет обводки окна на высоте y: градиент рамки от светлого сверху к тёмному снизу
+        local function edgeAt(y)
+            local H = math.max(frame.Size.Y.Offset, 1)
+            local f = math.clamp(y / H, 0, 1)
+            local c = cBorder()
+            return c:Lerp(WHITE, 0.4):Lerp(c:Lerp(BLACK, 0.15), f)
         end
 
         -- Контур вокруг окна по часовой стрелке (в px относительно окна).
@@ -1458,8 +1547,8 @@ function createInfoGui(config)
 
         local SHIFTS = { -1, 0, 1 }
 
-        -- Рисует участок контура [a, b] (по длине пути) толщиной T цветом color
-        local function drawLayer(L, path, a, b, T, color)
+        -- Рисует участок контура [a, b] (по длине пути) толщиной T; sample(y) даёт цвет на высоте y
+        local function drawLayer(L, path, a, b, T, sample)
             local P = path.P
             for i, sec in ipairs(path.secs) do
                 local piece = L.secs[i]
@@ -1488,8 +1577,9 @@ function createInfoGui(config)
                         local f = piece.rect
                         f.Position = UDim2.fromOffset(mid.X, mid.Y)
                         f.Size = UDim2.fromOffset(w, h)
-                        f.BackgroundColor3 = color
+                        f.BackgroundColor3 = WHITE
                         f.BackgroundTransparency = 0
+                        setGrad(piece.grad, sample(mid.Y - h / 2), sample(mid.Y + h / 2))
                         setVis(f, true)
                         if piece.hit then
                             piece.hit.Position = f.Position
@@ -1514,8 +1604,9 @@ function createInfoGui(config)
                         local inner = math.max(sec.R - T / 2, 0.5)
                         piece.circle.Size = UDim2.fromOffset(inner * 2, inner * 2)
                         piece.stroke.Thickness = T
-                        piece.stroke.Color = color
+                        piece.stroke.Color = WHITE
                         piece.stroke.Transparency = 0
+                        setGrad(piece.sgrad, sample(sec.cy - inner), sample(sec.cy + inner))
                         setVis(piece.box, true)
                         for k = 1, piece.segCount do setVis(piece.segs[k], false) end
                         piece.segCount = 0
@@ -1535,8 +1626,10 @@ function createInfoGui(config)
                             f.Position = UDim2.fromOffset(mid.X, mid.Y)
                             f.Size = UDim2.fromOffset(dv.Magnitude + 2 * GRIP_EXT, T)
                             f.Rotation = math.deg(math.atan2(dv.Y, dv.X))
-                            f.BackgroundColor3 = color
+                            f.BackgroundColor3 = WHITE
                             f.BackgroundTransparency = 0
+                            local c = sample(mid.Y)
+                            setGrad(piece.segGrads[k], c, c)
                             setVis(f, true)
                             prev = cur
                         end
@@ -1556,8 +1649,9 @@ function createInfoGui(config)
                 local c = L.caps[i]
                 c.Position = UDim2.fromOffset(pt.X, pt.Y)
                 c.Size = UDim2.fromOffset(T, T)
-                c.BackgroundColor3 = color
+                c.BackgroundColor3 = WHITE
                 c.BackgroundTransparency = 0
+                setGrad(L.capGrads[i], sample(pt.Y - T / 2), sample(pt.Y + T / 2))
                 setVis(c, true)
             end
         end
@@ -1565,7 +1659,7 @@ function createInfoGui(config)
         local gripCorner = customSize.corner   -- угол, где линия стоит (или откуда едет)
         local gripAnim = nil                   -- переезд: {from, to, dir, t0, dur}
         local gripVis, gripVisTarget = 0, 0    -- появление / исчезновение (рост толщины от нуля)
-        local gripHover, hoverCount = 0, 0     -- "схватился": наведение или удержание
+        local gripHover, hoverCount = 0, 0     -- "схватился": наведение или удержание (только утолщение)
 
         local function renderGrip()
             if gripVis <= 0.02 then
@@ -1597,7 +1691,7 @@ function createInfoGui(config)
             s = s % path.P
 
             -- Толщины целые: при дробных значениях края заливки и обводки привязываются к пикселям
-            -- независимо, и обводка получается неравномерной. Цвет обводки не меняется при наведении.
+            -- независимо, и обводка получается неравномерной.
             local T = math.floor((GRIP_THICK + GRIP_HOVER_EXTRA * gripHover) * gripVis + 0.5)
             if T < 1 then
                 hideLayer(gripEdge)
@@ -1605,11 +1699,8 @@ function createInfoGui(config)
                 return
             end
             local outline = math.max(1, math.floor((tonumber(pick(borderCfg, "thickness", "Thickness")) or 1) + 0.5))
-            local fill = GRIP_FILL_ACCENT and accentColor() or cBg()
-            fill = fill:Lerp(WHITE, 0.15 * gripHover)
-            local edge = cBorder()
-            drawLayer(gripEdge, path, s - GRIP_ARM, s + GRIP_ARM, T + 2 * outline, edge)
-            drawLayer(gripMain, path, s - GRIP_ARM, s + GRIP_ARM, T, fill)
+            drawLayer(gripEdge, path, s - GRIP_ARM, s + GRIP_ARM, T + 2 * outline, edgeAt)
+            drawLayer(gripMain, path, s - GRIP_ARM, s + GRIP_ARM, T, fillAt)
         end
 
         local function stopGrip()
@@ -1866,7 +1957,6 @@ function createInfoGui(config)
     end
 
     function api:IsVisible() return isShown end
-    function api:Collapse(state) setCollapsed(state, true) end
     function api:Toggle() setCollapsed(not collapsed, true) end
     function api:IsCollapsed() return collapsed end
     -- Возвращает список строк в порядке отображения. Каждая строка это копия:
@@ -1897,6 +1987,9 @@ function createInfoGui(config)
 
         v = pick(tbl, "Visible", "visible")
         if v ~= nil then applyVisible(v == true) end
+
+        v = pick(tbl, "Defaults", "defaults")
+        if v ~= nil then mergeLineDefaults(lineDefaults, v) end
 
         -- SavePos на лету. Включение не восстанавливает прежнее положение,
         -- а сразу начинает записывать текущее. Смена id пишет в новую запись,
@@ -2204,6 +2297,8 @@ function createInfoText(config)
     local defaultOutlineColor = pick(config, "OutlineColor", "outlineColor") or Color3.fromRGB(255, 255, 255)
     local defaultOutlineSize  = pick(config, "OutlineSize", "outlineSize")
     local zIndex = pick(config, "ZIndex", "zIndex") or 1
+    local lineDefaults = { text = {}, toggle = {} }
+    mergeLineDefaults(lineDefaults, pick(config, "Defaults", "defaults"))
 
     local widthCfg = pick(config, "Width", "width") or {}
     local widthAuto = true
@@ -2531,7 +2626,7 @@ function createInfoText(config)
             label.TextSize = textSize
             label.TextXAlignment = Enum.TextXAlignment.Center
             label.TextYAlignment = Enum.TextYAlignment.Top
-            label.TextColor3 = (data.color or (type(data.text) == "table" and data.text.color)) or Color3.fromRGB(255, 255, 255)
+            label.TextColor3 = (data.color or (type(data.text) == "table" and data.text.color)) or lineDefaults.text.color or Color3.fromRGB(255, 255, 255)
             label.ZIndex = zIndex + 3
             label.Parent = container
 
@@ -2540,6 +2635,7 @@ function createInfoText(config)
                 id = id, text = { text = "", color = Color3.fromRGB(255, 255, 255), outlineColor = defaultOutlineColor, outlineSize = defaultOutlineSize },
                 order = nil, created = creationCounter,
             }
+            for k, v in pairs(lineDefaults.text) do lineData[id].text[k] = v end
         end
 
         local saved = lineData[id]
@@ -2669,6 +2765,9 @@ function createInfoText(config)
 
         v = pick(tbl, "Visible", "visible")
         if v ~= nil then applyVisible(v == true) end
+
+        v = pick(tbl, "Defaults", "defaults")
+        if v ~= nil then mergeLineDefaults(lineDefaults, v) end
 
         v = pick(tbl, "Center", "center")
         if v ~= nil then
@@ -3880,16 +3979,32 @@ function createRadar(config)
         targetObjects[data.id] = obj
     end
 
+    -- Defaults для целей: значения, с которыми появляются цели без этих полей
+    local targetDefaults = {}
+    mergeTargetDefaults(targetDefaults, pick(config, "Defaults", "defaults"))
+
+    local function targetFinal(data)
+        local visible
+        if data.visible ~= nil then
+            visible = data.visible ~= false
+        else
+            visible = targetDefaults.visible ~= false
+        end
+        local text = data.text
+        if text == nil then text = targetDefaults.text end
+        return {
+            id      = data.id,
+            target  = data.target,
+            text    = text,
+            color   = data.color or targetDefaults.color or Color3.new(1, 1, 1),
+            size    = data.size or targetDefaults.size or 8,
+            visible = visible,
+        }
+    end
+
     if config.Targets then
         for _, data in ipairs(config.Targets) do
-            local finalData = {
-                id      = data.id,
-                target  = data.target,
-                text    = data.text,
-                color   = data.color or Color3.new(1, 1, 1),
-                size    = data.size or 8,
-                visible = data.visible ~= false,
-            }
+            local finalData = targetFinal(data)
             targets[data.id] = finalData
             createTarget(finalData)
         end
@@ -4109,14 +4224,7 @@ function createRadar(config)
             local id = data.id
             local old = targetObjects[id]
 
-            local finalData = {
-                id      = id,
-                target  = data.target,
-                text    = data.text,
-                color   = data.color or Color3.new(1, 1, 1),
-                size    = data.size or 8,
-                visible = data.visible ~= false,
-            }
+            local finalData = targetFinal(data)
 
             if not old then
                 targets[id] = finalData
@@ -4169,6 +4277,9 @@ function createRadar(config)
 
         v = pick(tbl, "Visible", "visible")
         if v ~= nil then applyVisible(v == true) end
+
+        v = pick(tbl, "Defaults", "defaults")
+        if v ~= nil then mergeTargetDefaults(targetDefaults, v) end
 
         v = pick(tbl, "Title", "title")
         if v ~= nil then Title = tostring(v) title.Text = Title end
