@@ -4504,7 +4504,7 @@ Presets.Blue  = Presets.Make(Color3.fromRGB(56, 128, 255), Color3.fromRGB(8, 12,
 Presets.Green = Presets.Make(Color3.fromRGB(46, 230, 130), Color3.fromRGB(6, 20, 15))
 Presets.Red   = Presets.Make(Color3.fromRGB(255, 66, 84),  Color3.fromRGB(24, 8, 12))
 
-Presets.Dark = {
+Presets.Default = {
     Background = {color = Color3.fromRGB(14, 17, 26),   transparency = 0.08},
     Topbar     = {color = Color3.fromRGB(22, 26, 38),   transparency = 0.2},
     TopbarLine = {color = Color3.fromRGB(70, 140, 255)},
